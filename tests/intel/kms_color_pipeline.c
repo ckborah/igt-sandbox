@@ -11,6 +11,9 @@
  * Mega feature: Color Management
  */
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include "kms_color_helper.h"
 #include "kms_colorop_helper.h"
 
@@ -31,6 +34,13 @@
  * @lut1d-lut1d:		1D LUT --> 1D LUT
  * @lut1d-ctm3x4-lut1d:		1D LUT --> 3X4 CTM --> 1D LUT
  * @lut3d-green-only:		3D LUT
+ */
+
+/**
+ * SUBTEST: plane-color-persist
+ * Description: Test that the plane color pipeline is still applied after
+ *              flip-only commits, the plane being turned off and on, and the
+ *              color pipeline being deselected and selected again.
  */
 
 IGT_TEST_DESCRIPTION("Test DRM colorops at plane level");
@@ -195,6 +205,144 @@ static void _test_plane_colorops(data_t *data,
 	 */
 	if (!is_yuv)
 		igt_assert_crc_equal(crc_ref, &crc_pipe);
+}
+
+#define COLOR_PERSIST_FLIPS	20
+
+static void write_trace_marker(const char *msg)
+{
+	static const char * const paths[] = {
+		"/sys/kernel/tracing/trace_marker",
+		"/sys/kernel/debug/tracing/trace_marker",
+	};
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(paths); i++) {
+		int fd = open(paths[i], O_WRONLY);
+
+		if (fd < 0)
+			continue;
+
+		igt_ignore_warn(write(fd, msg, strlen(msg)));
+		close(fd);
+		return;
+	}
+}
+
+static void trace_phase(igt_plane_t *plane, const char *phase, const char *edge)
+{
+	char msg[96];
+
+	snprintf(msg, sizeof(msg), "color-persist: pipe-%s-plane-%d: %s %s\n",
+		 igt_crtc_name(plane->crtc), plane->index, phase, edge);
+	write_trace_marker(msg);
+}
+
+static void commit_and_collect_crc(data_t *data, igt_plane_t *plane,
+				   igt_crc_t *crc)
+{
+	igt_display_commit_atomic(&data->display, 0, NULL);
+	igt_wait_for_vblank(plane->crtc);
+	igt_pipe_crc_collect_crc(data->pipe_crc, crc);
+}
+
+static void _test_plane_color_persist(data_t *data, igt_plane_t *plane,
+				      const color_t *fb_colors,
+				      const igt_crc_t *crc_ref,
+				      const igt_crc_t *crc_raw,
+				      kms_colorop_t *colorops[])
+{
+	igt_display_t *display = &data->display;
+	drmModeModeInfo *mode = data->mode;
+	igt_colorop_t *color_pipeline;
+	igt_crc_t crc;
+	struct igt_fb fb[2];
+	int flip_bad = 0, on_off_bad = 0, first_bad, pipe_off_bad, reselect_bad;
+	int i;
+
+	color_pipeline = get_color_pipeline(display, plane, colorops);
+	igt_skip_on(!color_pipeline);
+
+	for (i = 0; i < 2; i++) {
+		igt_assert(igt_create_fb(data->drm_fd, mode->hdisplay,
+					 mode->vdisplay, DRM_FORMAT_XRGB8888,
+					 DRM_FORMAT_MOD_LINEAR, &fb[i]));
+		paint_rectangles(data, mode, fb_colors, &fb[i]);
+	}
+
+	set_color_pipeline(display, plane, colorops, color_pipeline);
+	igt_plane_set_fb(plane, &fb[0]);
+	commit_and_collect_crc(data, plane, &crc);
+	first_bad = !igt_check_crc_equal(crc_ref, &crc);
+
+	trace_phase(plane, "flip-only", "begin");
+	for (i = 1; i <= COLOR_PERSIST_FLIPS; i++) {
+		igt_plane_set_fb(plane, &fb[i & 1]);
+		commit_and_collect_crc(data, plane, &crc);
+		if (!igt_check_crc_equal(crc_ref, &crc))
+			flip_bad++;
+	}
+	trace_phase(plane, "flip-only", "end");
+
+	trace_phase(plane, "plane-off-on", "begin");
+	igt_plane_set_fb(plane, NULL);
+	igt_display_commit_atomic(display, 0, NULL);
+	igt_plane_set_fb(plane, &fb[0]);
+	commit_and_collect_crc(data, plane, &crc);
+	on_off_bad = !igt_check_crc_equal(crc_ref, &crc);
+	trace_phase(plane, "plane-off-on", "end");
+
+	trace_phase(plane, "pipeline-off", "begin");
+	igt_plane_set_color_pipeline(plane, NULL);
+	commit_and_collect_crc(data, plane, &crc);
+	pipe_off_bad = !igt_check_crc_equal(crc_raw, &crc);
+	trace_phase(plane, "pipeline-off", "end");
+
+	trace_phase(plane, "pipeline-reselect", "begin");
+	igt_plane_set_color_pipeline(plane, color_pipeline);
+	commit_and_collect_crc(data, plane, &crc);
+	reselect_bad = !igt_check_crc_equal(crc_ref, &crc);
+	trace_phase(plane, "pipeline-reselect", "end");
+
+	/* Cleanup before assert so failed plane doesn't affect next plane */
+	igt_plane_set_color_pipeline(plane, NULL);
+	reset_colorops(colorops);
+	igt_plane_set_fb(plane, NULL);
+	igt_display_commit_atomic(display, 0, NULL);
+	for (i = 0; i < 2; i++)
+		igt_remove_fb(data->drm_fd, &fb[i]);
+
+	igt_assert_f(!first_bad, "CRC mismatch on the first commit\n");
+	igt_assert_f(!flip_bad, "CRC mismatch on %d of %d flip-only commits\n",
+		     flip_bad, COLOR_PERSIST_FLIPS);
+	igt_assert_f(!on_off_bad, "CRC mismatch after the plane was turned on\n");
+	igt_assert_f(!pipe_off_bad, "CRC mismatch with the pipeline deselected\n");
+	igt_assert_f(!reselect_bad, "CRC mismatch after the pipeline was selected again\n");
+}
+
+static void test_plane_color_persist(data_t *data, igt_crtc_t *crtc,
+				     const color_t *fb_colors,
+				     const color_t *exp_colors,
+				     kms_colorop_t *colorops[])
+{
+	igt_output_t *output = data->output;
+	igt_crc_t crc_ref, crc_raw;
+	igt_plane_t *plane;
+	int plane_id;
+
+	capture_ref_crc(data, output, exp_colors, &crc_ref);
+	capture_ref_crc(data, output, fb_colors, &crc_raw);
+
+	for (plane_id = 0; plane_id < crtc->n_planes; plane_id++) {
+		plane = igt_output_get_plane(output, plane_id);
+
+		if (!igt_plane_has_prop(plane, IGT_PLANE_COLOR_PIPELINE))
+			continue;
+
+		igt_dynamic_f("pipe-%s-plane-%u", igt_crtc_name(crtc), plane_id)
+			_test_plane_color_persist(data, plane, fb_colors,
+						  &crc_ref, &crc_raw, colorops);
+	}
 }
 
 static void test_colorops_on_planes(data_t *data, igt_crtc_t *crtc,
@@ -387,6 +535,24 @@ run_tests_for_plane(data_t *data)
 						    plane_colorops_tests[i].colorops);
 				test_cleanup(data);
 			}
+		}
+	}
+
+	igt_describe("Test that the plane color pipeline is still applied after flip-only commits, plane turn-on and pipeline re-selection");
+	igt_subtest_with_dynamic("plane-color-persist") {
+		kms_colorop_t *colorops[MAX_COLOROPS] = { &ctm_3x4, NULL };
+
+		for_each_crtc_with_single_output(&data->display, crtc, output) {
+			data->output = output;
+
+			if (!crtc_output_combo_valid(data, crtc))
+				continue;
+
+			test_setup(data, crtc);
+
+			test_plane_color_persist(data, crtc, colors_rgb,
+						 colors_red_to_blue, colorops);
+			test_cleanup(data);
 		}
 	}
 }
