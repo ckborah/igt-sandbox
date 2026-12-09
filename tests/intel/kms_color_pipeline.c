@@ -44,6 +44,16 @@
  * @ctm3x3-zero:		3X3 CTM zeroing all channels
  * @ctm3x3-half:		3X3 CTM halving all channels
  * @ctm3x3-double:		3X3 CTM doubling all channels (clamps)
+ * @multiplier-half:		Multiplier 0.5
+ * @multiplier-quarter:		Multiplier 0.25
+ * @ctm3x3-multiplier:		3X3 CTM (red/blue swap) --> Multiplier 0.5
+ * @ctm3x3-double-multiplier-half:	3X3 CTM (x2, above 1.0) --> Multiplier 0.5, no clamping in between
+ */
+
+/**
+ * SUBTEST: cursor-multiplier-user
+ * Description: Test cursor plane Multiplier colorop with the values given
+ *		by --multiplier or --multiplier-sweep. Skips without them.
  */
 
 IGT_TEST_DESCRIPTION("Test DRM colorops at plane level");
@@ -660,11 +670,38 @@ static float clamp_unit(float v)
 	return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
 }
 
+/* The colorop transforms take no context, so the multiplier is passed here. */
+static double cursor_multiplier;
+
+static void cursor_transform_multiplier(igt_pixel_t *pixel)
+{
+	pixel->r *= cursor_multiplier;
+	pixel->g *= cursor_multiplier;
+	pixel->b *= cursor_multiplier;
+}
+
+static double cursor_channel_byte(float v, bool round_nearest)
+{
+	double b = clamp_unit(v) * 255.0;
+
+	return round_nearest ? floor(b + 0.5) : floor(b + 1e-3);
+}
+
+/*
+ * Paint the stripes with colorops applied in software. The hardware does not
+ * clamp between blocks (values above 1.0 survive), only the final result is
+ * clamped. NULL colorops gives the untransformed fb. The rounding of the
+ * final 8 bit value is not known, so the caller can ask for either.
+ */
 static void paint_cursor_stripes(data_t *data, struct igt_fb *fb,
-				 kms_colorop_t *colorops[])
+				 kms_colorop_t *colorops[], bool round_nearest)
 {
 	cairo_t *cr = igt_get_cairo_ctx(data->drm_fd, fb);
 	int h = fb->height / CURSOR_NUM_STRIPES;
+
+	for (int i = 0; colorops && colorops[i]; i++)
+		if (colorops[i]->type == KMS_COLOROP_MULTIPLIER)
+			cursor_multiplier = colorops[i]->multiplier;
 
 	for (int i = 0; i < CURSOR_NUM_STRIPES; i++) {
 		igt_pixel_t pixel = {
@@ -673,14 +710,14 @@ static void paint_cursor_stripes(data_t *data, struct igt_fb *fb,
 			.b = cursor_stripes[i][2] / 255.0f,
 		};
 
-		/* A NULL colorops gives the untransformed (hardware input) fb */
-		for (int j = 0; colorops && colorops[j]; j++)
+		for (int j = 0; colorops && colorops[j]; j++) {
 			colorops[j]->transform(&pixel);
+		}
 
 		igt_paint_color(cr, 0, i * h, fb->width, h,
-				clamp_unit(pixel.r),
-				clamp_unit(pixel.g),
-				clamp_unit(pixel.b));
+				cursor_channel_byte(pixel.r, round_nearest) / 255.0,
+				cursor_channel_byte(pixel.g, round_nearest) / 255.0,
+				cursor_channel_byte(pixel.b, round_nearest) / 255.0);
 	}
 
 	igt_put_cairo_ctx(cr);
@@ -697,13 +734,33 @@ static void collect_cursor_crc(data_t *data, igt_plane_t *primary,
 	igt_pipe_crc_collect_crc(data->pipe_crc, crc);
 }
 
-static void _test_cursor_colorops(data_t *data, igt_plane_t *cursor,
-				  kms_colorop_t *colorops[], int size)
+static void collect_cursor_ref_crc(data_t *data, igt_plane_t *cursor,
+				   kms_colorop_t *colorops[], int size,
+				   bool round_nearest, igt_crc_t *crc /* out */)
+{
+	struct igt_fb ref_fb;
+
+	igt_assert(igt_create_fb(data->drm_fd, size, size,
+				 DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR,
+				 &ref_fb));
+	paint_cursor_stripes(data, &ref_fb, colorops, round_nearest);
+	collect_cursor_crc(data, data->primary, cursor, &ref_fb, crc);
+	igt_plane_set_fb(cursor, NULL);
+	igt_remove_fb(data->drm_fd, &ref_fb);
+}
+
+/*
+ * Returns true if the pipe CRC with the colorops programmed matches a software
+ * transformed cursor, rounded to nearest or truncated.
+ */
+static bool run_cursor_colorops(data_t *data, igt_plane_t *cursor,
+				kms_colorop_t *colorops[], int size)
 {
 	igt_display_t *display = &data->display;
 	igt_colorop_t *color_pipeline;
-	struct igt_fb primary_fb, cursor_fb, ref_fb;
-	igt_crc_t crc_ref, crc_pipe;
+	struct igt_fb primary_fb, cursor_fb;
+	igt_crc_t crc_round, crc_floor, crc_pipe;
+	bool match_round, match_floor;
 
 	color_pipeline = get_color_pipeline(display, cursor, colorops);
 	igt_skip_on(!color_pipeline);
@@ -716,54 +773,226 @@ static void _test_cursor_colorops(data_t *data, igt_plane_t *cursor,
 	igt_assert(igt_create_fb(data->drm_fd, size, size,
 				 DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR,
 				 &cursor_fb));
-	igt_assert(igt_create_fb(data->drm_fd, size, size,
-				 DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR,
-				 &ref_fb));
-
-	paint_cursor_stripes(data, &cursor_fb, NULL);
-	paint_cursor_stripes(data, &ref_fb, colorops);
+	paint_cursor_stripes(data, &cursor_fb, NULL, true);
 
 	igt_plane_set_fb(data->primary, &primary_fb);
 
-	/* Reference: software transformed cursor, no color pipeline */
-	collect_cursor_crc(data, data->primary, cursor, &ref_fb, &crc_ref);
+	/* References: software transformed cursor, no color pipeline */
+	collect_cursor_ref_crc(data, cursor, colorops, size, true, &crc_round);
+	collect_cursor_ref_crc(data, cursor, colorops, size, false, &crc_floor);
 
 	/* Hardware: untransformed cursor through the color pipeline */
 	set_color_pipeline(display, cursor, colorops, color_pipeline);
 	collect_cursor_crc(data, data->primary, cursor, &cursor_fb, &crc_pipe);
 
-	/* Cleanup before assert so a failure doesn't affect the next run */
+	/* Cleanup before the caller asserts so a failure doesn't leak state */
 	igt_plane_set_color_pipeline(cursor, NULL);
 	reset_colorops(colorops);
 	igt_plane_set_fb(cursor, NULL);
 	igt_plane_set_fb(data->primary, NULL);
 	igt_display_commit_atomic(display, 0, NULL);
 	igt_remove_fb(data->drm_fd, &cursor_fb);
-	igt_remove_fb(data->drm_fd, &ref_fb);
 	igt_remove_fb(data->drm_fd, &primary_fb);
 
-	igt_assert_crc_equal(&crc_ref, &crc_pipe);
+	match_round = igt_check_crc_equal(&crc_round, &crc_pipe);
+	match_floor = igt_check_crc_equal(&crc_floor, &crc_pipe);
+	if (match_round != match_floor)
+		igt_debug("Matched the %s reference\n",
+			  match_round ? "rounded" : "truncated");
+
+	return match_round || match_floor;
 }
+
+static igt_plane_t *get_cursor_with_pipeline(data_t *data, igt_crtc_t *crtc,
+					     uint64_t *max_size)
+{
+	igt_plane_t *cursor = igt_crtc_get_plane_type(crtc, DRM_PLANE_TYPE_CURSOR);
+
+	igt_require(cursor);
+	igt_require(igt_plane_has_prop(cursor, IGT_PLANE_COLOR_PIPELINE));
+	igt_assert_eq(drmGetCap(data->drm_fd, DRM_CAP_CURSOR_WIDTH, max_size), 0);
+
+	return cursor;
+}
+
+static const int cursor_sizes[] = { 64, 128, 256 };
 
 static void test_cursor_colorops(data_t *data, igt_crtc_t *crtc,
 				 kms_colorop_t *colorops[])
 {
-	static const int sizes[] = { 64, 128, 256 };
-	igt_plane_t *cursor = igt_crtc_get_plane_type(crtc, DRM_PLANE_TYPE_CURSOR);
 	uint64_t max_size = 0;
+	igt_plane_t *cursor = get_cursor_with_pipeline(data, crtc, &max_size);
 
-	igt_require(cursor);
-	igt_require(igt_plane_has_prop(cursor, IGT_PLANE_COLOR_PIPELINE));
-	igt_assert_eq(drmGetCap(data->drm_fd, DRM_CAP_CURSOR_WIDTH, &max_size), 0);
-
-	for (int i = 0; i < ARRAY_SIZE(sizes); i++) {
-		if (sizes[i] > max_size)
+	for (int i = 0; i < ARRAY_SIZE(cursor_sizes); i++) {
+		if (cursor_sizes[i] > max_size)
 			break;
 
-		igt_dynamic_f("pipe-%s-%d", igt_crtc_name(crtc), sizes[i])
-			_test_cursor_colorops(data, cursor, colorops, sizes[i]);
+		igt_dynamic_f("pipe-%s-%d", igt_crtc_name(crtc), cursor_sizes[i])
+			igt_assert(run_cursor_colorops(data, cursor, colorops,
+						       cursor_sizes[i]));
 	}
 }
+
+/* Options for cursor-multiplier-user */
+static struct {
+	double values[1024];
+	int n_values;
+	int sweep_steps;
+} user_mult;
+
+static int cursor_opt_handler(int opt, int opt_index, void *opt_data)
+{
+	char *str, *tok, *save = NULL;
+
+	switch (opt) {
+	case 'm':
+		str = strdup(optarg);
+		for (tok = strtok_r(str, ",", &save); tok;
+		     tok = strtok_r(NULL, ",", &save)) {
+			double v = strtod(tok, NULL);
+
+			if (v < 0.0 ||
+			    user_mult.n_values >= ARRAY_SIZE(user_mult.values)) {
+				free(str);
+				return IGT_OPT_HANDLER_ERROR;
+			}
+			user_mult.values[user_mult.n_values++] = v;
+		}
+		free(str);
+		break;
+	case 's':
+		user_mult.sweep_steps = strtol(optarg, NULL, 0);
+		if (user_mult.sweep_steps <= 0)
+			return IGT_OPT_HANDLER_ERROR;
+		break;
+	default:
+		return IGT_OPT_HANDLER_ERROR;
+	}
+
+	return IGT_OPT_HANDLER_SUCCESS;
+}
+
+static const char *cursor_help_str =
+	"  --multiplier <v>[,<v>...]\tMultiplier values for cursor-multiplier-user, must lie in the\n"
+	"\t\t\t\tcolorop's MULTIPLIER property range\n"
+	"  --multiplier-sweep <n>\tTest n evenly spaced values spanning the MULTIPLIER property range\n"
+	"\t\t\t\t(both ends included) on one pipe at the smallest size\n";
+
+static struct option cursor_long_opts[] = {
+	{ "multiplier", required_argument, NULL, 'm' },
+	{ "multiplier-sweep", required_argument, NULL, 's' },
+	{ 0, 0, 0, 0 }
+};
+
+/* Range of the MULTIPLIER property of the multiplier colorop, as doubles. */
+static void get_multiplier_range(data_t *data, igt_plane_t *cursor,
+				 kms_colorop_t *colorops[],
+				 double *min, double *max)
+{
+	igt_colorop_t *pipeline = get_color_pipeline(&data->display, cursor, colorops);
+	igt_colorop_t *colorop;
+	drmModePropertyPtr prop;
+
+	igt_skip_on(!pipeline);
+
+	for_each_colorop_in_pipeline(pipeline, colorop) {
+		if (igt_colorop_get_prop(&data->display, colorop, IGT_COLOROP_TYPE) !=
+		    DRM_COLOROP_MULTIPLIER)
+			continue;
+
+		prop = drmModeGetProperty(data->drm_fd,
+					  colorop->props[IGT_COLOROP_MULTIPLIER]);
+		igt_assert(prop);
+		igt_assert(prop->flags & DRM_MODE_PROP_RANGE);
+		*min = (double)prop->values[0] / (1ULL << 32);
+		*max = (double)prop->values[1] / (1ULL << 32);
+		drmModeFreeProperty(prop);
+		return;
+	}
+
+	igt_assert_f(false, "No multiplier colorop in the pipeline\n");
+}
+
+static void test_cursor_multiplier_user(data_t *data, igt_crtc_t *crtc,
+					bool *sweep_done)
+{
+	kms_colorop_t multiplier = {
+		.type = KMS_COLOROP_MULTIPLIER,
+		.name = "multiplier",
+		.transform = &cursor_transform_multiplier,
+	};
+	kms_colorop_t *colorops[] = { &multiplier, NULL };
+	uint64_t max_size = 0;
+	igt_plane_t *cursor = get_cursor_with_pipeline(data, crtc, &max_size);
+	double min, max;
+
+	get_multiplier_range(data, cursor, colorops, &min, &max);
+	igt_info("MULTIPLIER range: %.10f .. %.10f\n", min, max);
+
+	if (user_mult.sweep_steps) {
+		int failed = 0;
+
+		if (*sweep_done)
+			return;
+		*sweep_done = true;
+
+		igt_dynamic_f("pipe-%s-sweep", igt_crtc_name(crtc)) {
+			for (int i = 0; i < user_mult.sweep_steps; i++) {
+				multiplier.multiplier = user_mult.sweep_steps == 1 ? min :
+					min + (max - min) * i / (user_mult.sweep_steps - 1);
+				if (!run_cursor_colorops(data, cursor, colorops,
+							 cursor_sizes[0])) {
+					igt_warn("Mismatch at step %d (%.10f)\n", i,
+						 multiplier.multiplier);
+					failed++;
+				}
+			}
+			igt_assert_f(!failed, "%d of %d values mismatched\n",
+				     failed, user_mult.sweep_steps);
+		}
+		return;
+	}
+
+	for (int j = 0; j < user_mult.n_values; j++)
+		igt_assert_f(user_mult.values[j] >= min && user_mult.values[j] <= max,
+			     "%.10f is outside the multiplier range\n",
+			     user_mult.values[j]);
+
+	for (int i = 0; i < ARRAY_SIZE(cursor_sizes); i++) {
+		int failed = 0;
+
+		if (cursor_sizes[i] > max_size)
+			break;
+
+		igt_dynamic_f("pipe-%s-%d", igt_crtc_name(crtc), cursor_sizes[i]) {
+			for (int j = 0; j < user_mult.n_values; j++) {
+				multiplier.multiplier = user_mult.values[j];
+				if (!run_cursor_colorops(data, cursor, colorops,
+							 cursor_sizes[i])) {
+					igt_warn("Mismatch at %.10f\n",
+						 multiplier.multiplier);
+					failed++;
+				}
+			}
+			igt_assert_f(!failed, "%d of %d values mismatched\n",
+				     failed, user_mult.n_values);
+		}
+	}
+}
+
+static kms_colorop_t cursor_mult_half = {
+	.type = KMS_COLOROP_MULTIPLIER,
+	.multiplier = 0.5,
+	.name = "multiplier_half",
+	.transform = &cursor_transform_multiplier,
+};
+
+static kms_colorop_t cursor_mult_quarter = {
+	.type = KMS_COLOROP_MULTIPLIER,
+	.multiplier = 0.25,
+	.name = "multiplier_quarter",
+	.transform = &cursor_transform_multiplier,
+};
 
 static void run_tests_for_cursor(data_t *data)
 {
@@ -778,7 +1007,15 @@ static void run_tests_for_cursor(data_t *data)
 		{ .name = "ctm3x3-zero", .colorops = { &kms_colorop_ctm_3x3_zero, NULL } },
 		{ .name = "ctm3x3-half", .colorops = { &kms_colorop_ctm_3x3_half, NULL } },
 		{ .name = "ctm3x3-double", .colorops = { &kms_colorop_ctm_3x3_double, NULL } },
+		{ .name = "multiplier-half", .colorops = { &cursor_mult_half, NULL } },
+		{ .name = "multiplier-quarter", .colorops = { &cursor_mult_quarter, NULL } },
+		{ .name = "ctm3x3-multiplier",
+		  .colorops = { &kms_colorop_ctm_3x3_swap_rb, &cursor_mult_half, NULL } },
+		/* Values above 1.0 between the blocks must not be clamped: x2 then x0.5 is identity */
+		{ .name = "ctm3x3-double-multiplier-half",
+		  .colorops = { &kms_colorop_ctm_3x3_double, &cursor_mult_half, NULL } },
 	};
+	bool sweep_done = false;
 
 	for (int i = 0; i < ARRAY_SIZE(cursor_tests); i++) {
 		igt_describe_f("Test cursor plane color pipeline with colorops: %s",
@@ -798,9 +1035,26 @@ static void run_tests_for_cursor(data_t *data)
 			}
 		}
 	}
+
+	igt_describe("Test cursor plane Multiplier colorop with user supplied values");
+	igt_subtest_with_dynamic("cursor-multiplier-user") {
+		igt_require_f(user_mult.n_values || user_mult.sweep_steps,
+			      "Use --multiplier or --multiplier-sweep\n");
+
+		for_each_crtc_with_single_output(&data->display, crtc, output) {
+			data->output = output;
+
+			if (!crtc_output_combo_valid(data, crtc))
+				continue;
+
+			test_setup(data, crtc);
+			test_cursor_multiplier_user(data, crtc, &sweep_done);
+			test_cleanup(data);
+		}
+	}
 }
 
-int igt_main()
+int igt_main_args("", cursor_long_opts, cursor_help_str, cursor_opt_handler, NULL)
 {
 	int has_plane_color_pipeline = 0;
 	data_t data = {};
