@@ -677,6 +677,19 @@ static const uint8_t cursor_stripes[CURSOR_NUM_STRIPES][3] = {
 	{  60, 180, 240 },
 };
 
+/* With --report-only a CRC mismatch is reported but does not fail the cursor tests */
+static bool cursor_report_only;
+
+static void cursor_check(bool ok, const char *what)
+{
+	if (ok)
+		igt_info("%s: CRC match\n", what);
+	else if (cursor_report_only)
+		igt_warn("%s: CRC MISMATCH (report only, not failing)\n", what);
+	else
+		igt_assert_f(false, "%s: CRC mismatch\n", what);
+}
+
 static float clamp_unit(float v)
 {
 	return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
@@ -840,9 +853,20 @@ static bool run_cursor_colorops(data_t *data, igt_plane_t *cursor,
 
 	match_round = igt_check_crc_equal(&crc_round, &crc_pipe);
 	match_floor = igt_check_crc_equal(&crc_floor, &crc_pipe);
-	if (match_round != match_floor)
+	if (match_round != match_floor) {
 		igt_debug("Matched the %s reference\n",
 			  match_round ? "rounded" : "truncated");
+	} else if (!match_round) {
+		char *pipe_str = igt_crc_to_string(&crc_pipe);
+		char *round_str = igt_crc_to_string(&crc_round);
+		char *floor_str = igt_crc_to_string(&crc_floor);
+
+		igt_info("CRC pipeline %s, reference rounded %s, truncated %s\n",
+			 pipe_str, round_str, floor_str);
+		free(pipe_str);
+		free(round_str);
+		free(floor_str);
+	}
 
 	return match_round || match_floor;
 }
@@ -872,8 +896,9 @@ static void test_cursor_colorops(data_t *data, igt_crtc_t *crtc,
 			break;
 
 		igt_dynamic_f("pipe-%s-%d", igt_crtc_name(crtc), cursor_sizes[i])
-			igt_assert(run_cursor_colorops(data, cursor, colorops,
-						       cursor_sizes[i]));
+			cursor_check(run_cursor_colorops(data, cursor, colorops,
+							 cursor_sizes[i]),
+				     "cursor colorops");
 	}
 }
 
@@ -968,9 +993,9 @@ static void _test_cursor_legacy_isolation(data_t *data, igt_crtc_t *crtc,
 	igt_remove_fb(data->drm_fd, &ref2);
 	igt_remove_fb(data->drm_fd, &primary_fb);
 
-	igt_assert_crc_equal(&crc_ref_pos1, &crc_atomic);
-	igt_assert_crc_equal(&crc_ref_pos2, &crc_move);
-	igt_assert_crc_equal(&crc_ref_fb2, &crc_image);
+	cursor_check(igt_check_crc_equal(&crc_ref_pos1, &crc_atomic), "atomic");
+	cursor_check(igt_check_crc_equal(&crc_ref_pos2, &crc_move), "legacy move");
+	cursor_check(igt_check_crc_equal(&crc_ref_fb2, &crc_image), "legacy image swap");
 }
 
 static void test_cursor_legacy_isolation(data_t *data, igt_crtc_t *crtc)
@@ -1015,6 +1040,9 @@ static int cursor_opt_handler(int opt, int opt_index, void *opt_data)
 		}
 		free(str);
 		break;
+	case 'r':
+		cursor_report_only = true;
+		break;
 	case 'q':
 		cursor_mult_quantum = strtod(optarg, NULL);
 		if (cursor_mult_quantum <= 0.0 || cursor_mult_quantum >= 1.0)
@@ -1035,6 +1063,7 @@ static int cursor_opt_handler(int opt, int opt_index, void *opt_data)
 static const char *cursor_help_str =
 	"  --multiplier <v>[,<v>...]\tMultiplier values for cursor-multiplier-user, must lie in the\n"
 	"\t\t\t\tcolorop's MULTIPLIER property range\n"
+	"  --report-only\tReport CRC mismatches of the cursor tests, don't fail them\n"
 	"  --multiplier-quantum <q>\tThe driver truncates the multiplier to a multiple of q, the\n"
 	"\t\t\t\tsoftware reference does the same. Default: exact, which only\n"
 	"\t\t\t\tmatches values the hardware represents exactly\n"
@@ -1043,6 +1072,7 @@ static const char *cursor_help_str =
 
 static struct option cursor_long_opts[] = {
 	{ "multiplier", required_argument, NULL, 'm' },
+	{ "report-only", no_argument, NULL, 'r' },
 	{ "multiplier-quantum", required_argument, NULL, 'q' },
 	{ "multiplier-sweep", required_argument, NULL, 's' },
 	{ 0, 0, 0, 0 }
@@ -1111,8 +1141,7 @@ static void test_cursor_multiplier_user(data_t *data, igt_crtc_t *crtc,
 					failed++;
 				}
 			}
-			igt_assert_f(!failed, "%d of %d values mismatched\n",
-				     failed, user_mult.sweep_steps);
+			cursor_check(!failed, "multiplier sweep");
 		}
 		return;
 	}
@@ -1138,8 +1167,7 @@ static void test_cursor_multiplier_user(data_t *data, igt_crtc_t *crtc,
 					failed++;
 				}
 			}
-			igt_assert_f(!failed, "%d of %d values mismatched\n",
-				     failed, user_mult.n_values);
+			cursor_check(!failed, "multiplier values");
 		}
 	}
 }
