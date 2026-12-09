@@ -33,6 +33,19 @@
  * @lut3d-green-only:		3D LUT
  */
 
+/**
+ * SUBTEST: cursor-%s
+ * Description: Test cursor plane color pipeline with colorops: %arg[1].
+ *
+ * arg[1]:
+ *
+ * @ctm3x3-identity:		3X3 CTM identity
+ * @ctm3x3-swap-rb:		3X3 CTM swapping red and blue
+ * @ctm3x3-zero:		3X3 CTM zeroing all channels
+ * @ctm3x3-half:		3X3 CTM halving all channels
+ * @ctm3x3-double:		3X3 CTM doubling all channels (clamps)
+ */
+
 IGT_TEST_DESCRIPTION("Test DRM colorops at plane level");
 
 static void test_cleanup(data_t *data)
@@ -632,6 +645,161 @@ run_tests_for_fixed_matrix(data_t *data)
 	}
 }
 
+#define CURSOR_NUM_STRIPES	4
+
+/* Even 8 bit channel values keep the halving matrices exact. */
+static const uint8_t cursor_stripes[CURSOR_NUM_STRIPES][3] = {
+	{ 200, 100,  50 },
+	{   0, 128,  64 },
+	{ 254,   0, 100 },
+	{  60, 180, 240 },
+};
+
+static float clamp_unit(float v)
+{
+	return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+}
+
+static void paint_cursor_stripes(data_t *data, struct igt_fb *fb,
+				 kms_colorop_t *colorops[])
+{
+	cairo_t *cr = igt_get_cairo_ctx(data->drm_fd, fb);
+	int h = fb->height / CURSOR_NUM_STRIPES;
+
+	for (int i = 0; i < CURSOR_NUM_STRIPES; i++) {
+		igt_pixel_t pixel = {
+			.r = cursor_stripes[i][0] / 255.0f,
+			.g = cursor_stripes[i][1] / 255.0f,
+			.b = cursor_stripes[i][2] / 255.0f,
+		};
+
+		/* A NULL colorops gives the untransformed (hardware input) fb */
+		for (int j = 0; colorops && colorops[j]; j++)
+			colorops[j]->transform(&pixel);
+
+		igt_paint_color(cr, 0, i * h, fb->width, h,
+				clamp_unit(pixel.r),
+				clamp_unit(pixel.g),
+				clamp_unit(pixel.b));
+	}
+
+	igt_put_cairo_ctx(cr);
+}
+
+static void collect_cursor_crc(data_t *data, igt_plane_t *primary,
+			       igt_plane_t *cursor, struct igt_fb *cursor_fb,
+			       igt_crc_t *crc /* out */)
+{
+	igt_plane_set_fb(cursor, cursor_fb);
+	igt_plane_set_position(cursor, 100, 100);
+	igt_display_commit_atomic(&data->display, 0, NULL);
+	igt_wait_for_vblank(primary->crtc);
+	igt_pipe_crc_collect_crc(data->pipe_crc, crc);
+}
+
+static void _test_cursor_colorops(data_t *data, igt_plane_t *cursor,
+				  kms_colorop_t *colorops[], int size)
+{
+	igt_display_t *display = &data->display;
+	igt_colorop_t *color_pipeline;
+	struct igt_fb primary_fb, cursor_fb, ref_fb;
+	igt_crc_t crc_ref, crc_pipe;
+
+	color_pipeline = get_color_pipeline(display, cursor, colorops);
+	igt_skip_on(!color_pipeline);
+
+	igt_assert(igt_create_color_fb(data->drm_fd, data->mode->hdisplay,
+				       data->mode->vdisplay,
+				       DRM_FORMAT_XRGB8888,
+				       DRM_FORMAT_MOD_LINEAR,
+				       0.1, 0.1, 0.1, &primary_fb));
+	igt_assert(igt_create_fb(data->drm_fd, size, size,
+				 DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR,
+				 &cursor_fb));
+	igt_assert(igt_create_fb(data->drm_fd, size, size,
+				 DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR,
+				 &ref_fb));
+
+	paint_cursor_stripes(data, &cursor_fb, NULL);
+	paint_cursor_stripes(data, &ref_fb, colorops);
+
+	igt_plane_set_fb(data->primary, &primary_fb);
+
+	/* Reference: software transformed cursor, no color pipeline */
+	collect_cursor_crc(data, data->primary, cursor, &ref_fb, &crc_ref);
+
+	/* Hardware: untransformed cursor through the color pipeline */
+	set_color_pipeline(display, cursor, colorops, color_pipeline);
+	collect_cursor_crc(data, data->primary, cursor, &cursor_fb, &crc_pipe);
+
+	/* Cleanup before assert so a failure doesn't affect the next run */
+	igt_plane_set_color_pipeline(cursor, NULL);
+	reset_colorops(colorops);
+	igt_plane_set_fb(cursor, NULL);
+	igt_plane_set_fb(data->primary, NULL);
+	igt_display_commit_atomic(display, 0, NULL);
+	igt_remove_fb(data->drm_fd, &cursor_fb);
+	igt_remove_fb(data->drm_fd, &ref_fb);
+	igt_remove_fb(data->drm_fd, &primary_fb);
+
+	igt_assert_crc_equal(&crc_ref, &crc_pipe);
+}
+
+static void test_cursor_colorops(data_t *data, igt_crtc_t *crtc,
+				 kms_colorop_t *colorops[])
+{
+	static const int sizes[] = { 64, 128, 256 };
+	igt_plane_t *cursor = igt_crtc_get_plane_type(crtc, DRM_PLANE_TYPE_CURSOR);
+	uint64_t max_size = 0;
+
+	igt_require(cursor);
+	igt_require(igt_plane_has_prop(cursor, IGT_PLANE_COLOR_PIPELINE));
+	igt_assert_eq(drmGetCap(data->drm_fd, DRM_CAP_CURSOR_WIDTH, &max_size), 0);
+
+	for (int i = 0; i < ARRAY_SIZE(sizes); i++) {
+		if (sizes[i] > max_size)
+			break;
+
+		igt_dynamic_f("pipe-%s-%d", igt_crtc_name(crtc), sizes[i])
+			_test_cursor_colorops(data, cursor, colorops, sizes[i]);
+	}
+}
+
+static void run_tests_for_cursor(data_t *data)
+{
+	igt_crtc_t *crtc;
+	igt_output_t *output = NULL;
+	static const struct {
+		const char *name;
+		kms_colorop_t *colorops[MAX_COLOROPS];
+	} cursor_tests[] = {
+		{ .name = "ctm3x3-identity", .colorops = { &kms_colorop_ctm_3x3_identity, NULL } },
+		{ .name = "ctm3x3-swap-rb", .colorops = { &kms_colorop_ctm_3x3_swap_rb, NULL } },
+		{ .name = "ctm3x3-zero", .colorops = { &kms_colorop_ctm_3x3_zero, NULL } },
+		{ .name = "ctm3x3-half", .colorops = { &kms_colorop_ctm_3x3_half, NULL } },
+		{ .name = "ctm3x3-double", .colorops = { &kms_colorop_ctm_3x3_double, NULL } },
+	};
+
+	for (int i = 0; i < ARRAY_SIZE(cursor_tests); i++) {
+		igt_describe_f("Test cursor plane color pipeline with colorops: %s",
+			       cursor_tests[i].name);
+		igt_subtest_with_dynamic_f("cursor-%s", cursor_tests[i].name) {
+			for_each_crtc_with_single_output(&data->display, crtc,
+							 output) {
+				data->output = output;
+
+				if (!crtc_output_combo_valid(data, crtc))
+					continue;
+
+				test_setup(data, crtc);
+				test_cursor_colorops(data, crtc,
+						     (kms_colorop_t **)cursor_tests[i].colorops);
+				test_cleanup(data);
+			}
+		}
+	}
+}
+
 int igt_main()
 {
 	int has_plane_color_pipeline = 0;
@@ -664,6 +832,9 @@ int igt_main()
 
 	igt_subtest_group()
 		run_tests_for_fixed_matrix(&data);
+
+	igt_subtest_group()
+		run_tests_for_cursor(&data);
 
 	igt_fixture() {
 		igt_display_fini(&data.display);
