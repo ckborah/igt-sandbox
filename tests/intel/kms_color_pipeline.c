@@ -57,6 +57,12 @@
  */
 
 /**
+ * SUBTEST: cursor-color-visual
+ * Description: Show the cursor without and with each cursor colorop set, for
+ *		visual inspection. Waits for a keypress between the steps.
+ */
+
+/**
  * SUBTEST: cursor-multiplier-user
  * Description: Test cursor plane Multiplier colorop with the values given
  *		by --multiplier or --multiplier-sweep. Skips without them.
@@ -1138,6 +1144,121 @@ static void test_cursor_multiplier_user(data_t *data, igt_crtc_t *crtc,
 	}
 }
 
+static void wait_for_keypress(const char *msg)
+{
+	int c;
+
+	igt_info("%s -- press Enter to continue\n", msg);
+	do {
+		c = fgetc(stdin);
+	} while (c != '\n' && c != EOF);
+}
+
+static void show_cursor_before_after(data_t *data, igt_plane_t *cursor,
+				     const char *name, kms_colorop_t *colorops[],
+				     struct igt_fb *cursor_fb)
+{
+	igt_display_t *display = &data->display;
+	igt_colorop_t *color_pipeline = get_color_pipeline(display, cursor, colorops);
+	char msg[128];
+
+	if (!color_pipeline) {
+		igt_info("%s: not supported, skipping\n", name);
+		return;
+	}
+
+	igt_plane_set_fb(cursor, cursor_fb);
+	igt_plane_set_position(cursor, 200, 200);
+	igt_display_commit_atomic(display, 0, NULL);
+	snprintf(msg, sizeof(msg), "[%s] BEFORE: cursor without the color pipeline", name);
+	wait_for_keypress(msg);
+
+	set_color_pipeline(display, cursor, colorops, color_pipeline);
+	igt_display_commit_atomic(display, 0, NULL);
+	snprintf(msg, sizeof(msg), "[%s] AFTER: cursor with the color pipeline", name);
+	wait_for_keypress(msg);
+
+	igt_plane_set_color_pipeline(cursor, NULL);
+	reset_colorops(colorops);
+	igt_display_commit_atomic(display, 0, NULL);
+}
+
+static void test_cursor_color_visual(data_t *data, igt_crtc_t *crtc)
+{
+	static kms_colorop_t user_op = {
+		.type = KMS_COLOROP_MULTIPLIER,
+		.name = "multiplier_user",
+		.transform = &cursor_transform_multiplier,
+	};
+	static const struct {
+		const char *name;
+		kms_colorop_t *colorops[MAX_COLOROPS];
+	} cases[] = {
+		{ "ctm3x3-swap-rb", { &kms_colorop_ctm_3x3_swap_rb, NULL } },
+		{ "ctm3x3-half", { &kms_colorop_ctm_3x3_half, NULL } },
+		{ "ctm3x3-double", { &kms_colorop_ctm_3x3_double, NULL } },
+		{ "multiplier-half", { &cursor_mult_half, NULL } },
+		{ "multiplier-quarter", { &cursor_mult_quarter, NULL } },
+		{ "ctm3x3-swap-rb + multiplier-half",
+		  { &kms_colorop_ctm_3x3_swap_rb, &cursor_mult_half, NULL } },
+	};
+	static const struct {
+		const char *name;
+		double level;
+	} backgrounds[] = {
+		{ "grey", 0.5 },
+		{ "white", 1.0 },
+	};
+	uint64_t max_size = 0;
+	igt_plane_t *cursor = get_cursor_with_pipeline(data, crtc, &max_size);
+	int size = max_size < 256 ? max_size : 256;
+	struct igt_fb primary_fb, cursor_fb;
+
+	igt_assert(igt_create_fb(data->drm_fd, size, size, DRM_FORMAT_ARGB8888,
+				 DRM_FORMAT_MOD_LINEAR, &cursor_fb));
+	paint_cursor_stripes(data, &cursor_fb, NULL, true, 0);
+
+	igt_dynamic_f("pipe-%s", igt_crtc_name(crtc)) {
+		/* The primary plane is the background of the cursor */
+		for (int b = 0; b < ARRAY_SIZE(backgrounds); b++) {
+			igt_assert(igt_create_color_fb(data->drm_fd,
+						       data->mode->hdisplay,
+						       data->mode->vdisplay,
+						       DRM_FORMAT_XRGB8888,
+						       DRM_FORMAT_MOD_LINEAR,
+						       backgrounds[b].level,
+						       backgrounds[b].level,
+						       backgrounds[b].level,
+						       &primary_fb));
+			igt_plane_set_fb(data->primary, &primary_fb);
+			igt_info("Background: %s\n", backgrounds[b].name);
+
+			for (int i = 0; i < ARRAY_SIZE(cases); i++)
+				show_cursor_before_after(data, cursor, cases[i].name,
+							 (kms_colorop_t **)cases[i].colorops,
+							 &cursor_fb);
+
+			for (int i = 0; i < user_mult.n_values; i++) {
+				kms_colorop_t *colorops[] = { &user_op, NULL };
+				char name[64];
+
+				user_op.multiplier = user_mult.values[i];
+				snprintf(name, sizeof(name), "multiplier %.10f",
+					 user_op.multiplier);
+				show_cursor_before_after(data, cursor, name, colorops,
+							 &cursor_fb);
+			}
+
+			igt_plane_set_fb(cursor, NULL);
+			igt_plane_set_fb(data->primary, NULL);
+			igt_display_commit_atomic(&data->display, 0, NULL);
+			igt_remove_fb(data->drm_fd, &primary_fb);
+		}
+	}
+
+	igt_remove_fb(data->drm_fd, &cursor_fb);
+}
+
 static void run_tests_for_cursor(data_t *data)
 {
 	igt_crtc_t *crtc;
@@ -1190,6 +1311,20 @@ static void run_tests_for_cursor(data_t *data)
 
 			test_setup(data, crtc);
 			test_cursor_legacy_isolation(data, crtc);
+			test_cleanup(data);
+		}
+	}
+
+	igt_describe("Show the cursor before and after the color pipeline, for visual inspection");
+	igt_subtest_with_dynamic("cursor-color-visual") {
+		for_each_crtc_with_single_output(&data->display, crtc, output) {
+			data->output = output;
+
+			if (!crtc_output_combo_valid(data, crtc))
+				continue;
+
+			test_setup(data, crtc);
+			test_cursor_color_visual(data, crtc);
 			test_cleanup(data);
 		}
 	}
