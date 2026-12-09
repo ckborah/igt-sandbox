@@ -220,6 +220,50 @@ static void igt_color_apply_3x4_ctm(igt_pixel_t *pixel, const igt_matrix_3x4_t *
 
 }
 
+static void igt_color_apply_3x3_ctm(igt_pixel_t *pixel, const igt_matrix_3x3_t *matrix)
+{
+	igt_pixel_t result;
+
+	result.r = matrix->m[0] * pixel->r +
+		   matrix->m[1] * pixel->g +
+		   matrix->m[2] * pixel->b;
+
+	result.g = matrix->m[3] * pixel->r +
+		   matrix->m[4] * pixel->g +
+		   matrix->m[5] * pixel->b;
+
+	result.b = matrix->m[6] * pixel->r +
+		   matrix->m[7] * pixel->g +
+		   matrix->m[8] * pixel->b;
+
+	memcpy(pixel, &result, sizeof(result));
+}
+
+void igt_color_ctm_3x3_identity(igt_pixel_t *pixel)
+{
+	igt_color_apply_3x3_ctm(pixel, &igt_matrix_3x3_identity);
+}
+
+void igt_color_ctm_3x3_swap_rb(igt_pixel_t *pixel)
+{
+	igt_color_apply_3x3_ctm(pixel, &igt_matrix_3x3_swap_rb);
+}
+
+void igt_color_ctm_3x3_zero(igt_pixel_t *pixel)
+{
+	igt_color_apply_3x3_ctm(pixel, &igt_matrix_3x3_zero);
+}
+
+void igt_color_ctm_3x3_half(igt_pixel_t *pixel)
+{
+	igt_color_apply_3x3_ctm(pixel, &igt_matrix_3x3_half);
+}
+
+void igt_color_ctm_3x3_double(igt_pixel_t *pixel)
+{
+	igt_color_apply_3x3_ctm(pixel, &igt_matrix_3x3_double);
+}
+
 void igt_color_ctm_3x4_50_desat(igt_pixel_t *pixel)
 {
 	/* apply a 50% desat matrix */
@@ -863,6 +907,30 @@ void igt_colorop_set_ctm_3x4(igt_display_t *display,
 	igt_colorop_replace_prop_blob(colorop, IGT_COLOROP_DATA, &ctm, sizeof(ctm));
 }
 
+void igt_colorop_set_ctm_3x3(igt_display_t *display,
+			     igt_colorop_t *colorop,
+			     const igt_matrix_3x3_t *matrix)
+{
+	struct drm_color_ctm ctm;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(ctm.matrix); i++) {
+		if (matrix->m[i] < 0) {
+			ctm.matrix[i] =
+				(int64_t) (-matrix->m[i] *
+				((int64_t) 1L << 32));
+			ctm.matrix[i] |= 1ULL << 63;
+		} else {
+			ctm.matrix[i] =
+				(int64_t) (matrix->m[i] *
+				((int64_t) 1L << 32));
+		}
+	}
+
+	/* set blob property */
+	igt_colorop_replace_prop_blob(colorop, IGT_COLOROP_DATA, &ctm, sizeof(ctm));
+}
+
 void igt_colorop_set_custom_1dlut(igt_display_t *display,
 				  igt_colorop_t *colorop,
 				  const igt_1dlut_t *lut1d,
@@ -878,6 +946,36 @@ void igt_colorop_set_3dlut(igt_display_t *display,
 {
 	igt_colorop_replace_prop_blob(colorop, IGT_COLOROP_DATA, lut3d, lut_size);
 }
+
+const igt_matrix_3x3_t igt_matrix_3x3_identity = { {
+	1.0, 0.0, 0.0,
+	0.0, 1.0, 0.0,
+	0.0, 0.0, 1.0
+} };
+
+const igt_matrix_3x3_t igt_matrix_3x3_swap_rb = { {
+	0.0, 0.0, 1.0,
+	0.0, 1.0, 0.0,
+	1.0, 0.0, 0.0
+} };
+
+const igt_matrix_3x3_t igt_matrix_3x3_zero = { {
+	0.0, 0.0, 0.0,
+	0.0, 0.0, 0.0,
+	0.0, 0.0, 0.0
+} };
+
+const igt_matrix_3x3_t igt_matrix_3x3_half = { {
+	0.5, 0.0, 0.0,
+	0.0, 0.5, 0.0,
+	0.0, 0.0, 0.5
+} };
+
+const igt_matrix_3x3_t igt_matrix_3x3_double = { {
+	2.0, 0.0, 0.0,
+	0.0, 2.0, 0.0,
+	0.0, 0.0, 2.0
+} };
 
 const igt_matrix_3x4_t igt_matrix_3x4_50_desat = { {
 	0.5, 0.25, 0.25, 0.0,

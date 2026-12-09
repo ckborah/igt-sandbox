@@ -150,6 +150,41 @@ kms_colorop_t kms_colorop_gamma_22_inv_oetf = {
 	.transform = &igt_color_gamma_2_2_inv
 };
 
+kms_colorop_t kms_colorop_ctm_3x3_identity = {
+	.type = KMS_COLOROP_CTM_3X3,
+	.matrix_3x3 = &igt_matrix_3x3_identity,
+	.name = "ctm_3x3_identity",
+	.transform = &igt_color_ctm_3x3_identity
+};
+
+kms_colorop_t kms_colorop_ctm_3x3_swap_rb = {
+	.type = KMS_COLOROP_CTM_3X3,
+	.matrix_3x3 = &igt_matrix_3x3_swap_rb,
+	.name = "ctm_3x3_swap_rb",
+	.transform = &igt_color_ctm_3x3_swap_rb
+};
+
+kms_colorop_t kms_colorop_ctm_3x3_zero = {
+	.type = KMS_COLOROP_CTM_3X3,
+	.matrix_3x3 = &igt_matrix_3x3_zero,
+	.name = "ctm_3x3_zero",
+	.transform = &igt_color_ctm_3x3_zero
+};
+
+kms_colorop_t kms_colorop_ctm_3x3_half = {
+	.type = KMS_COLOROP_CTM_3X3,
+	.matrix_3x3 = &igt_matrix_3x3_half,
+	.name = "ctm_3x3_half",
+	.transform = &igt_color_ctm_3x3_half
+};
+
+kms_colorop_t kms_colorop_ctm_3x3_double = {
+	.type = KMS_COLOROP_CTM_3X3,
+	.matrix_3x3 = &igt_matrix_3x3_double,
+	.name = "ctm_3x3_double",
+	.transform = &igt_color_ctm_3x3_double
+};
+
 kms_colorop_t kms_colorop_ctm_3x4_50_desat = {
 	.type = KMS_COLOROP_CTM_3X4,
 	.matrix_3x4 = &igt_matrix_3x4_50_desat,
@@ -266,6 +301,8 @@ static bool can_use_colorop(igt_display_t *display, igt_colorop_t *colorop, kms_
 		return false;
 	case KMS_COLOROP_CTM_3X4:
 		return (igt_colorop_get_prop(display, colorop, IGT_COLOROP_TYPE) == DRM_COLOROP_CTM_3X4);
+	case KMS_COLOROP_CTM_3X3:
+		return (igt_colorop_get_prop(display, colorop, IGT_COLOROP_TYPE) == DRM_COLOROP_CTM_3X3);
 	case KMS_COLOROP_CUSTOM_LUT1D:
 		if (igt_colorop_get_prop(display, colorop, IGT_COLOROP_TYPE) == DRM_COLOROP_1D_LUT)
 			return true;
@@ -399,6 +436,9 @@ static void set_colorop(igt_display_t *display, kms_colorop_t *colorop)
 	case KMS_COLOROP_CTM_3X4:
 		igt_colorop_set_ctm_3x4(display, colorop->colorop, colorop->matrix_3x4);
 		break;
+	case KMS_COLOROP_CTM_3X3:
+		igt_colorop_set_ctm_3x3(display, colorop->colorop, colorop->matrix_3x3);
+		break;
 	case KMS_COLOROP_CUSTOM_LUT1D:
 		fill_custom_1dlut(display, colorop);
 		lut_size = igt_colorop_get_prop(display, colorop->colorop, IGT_COLOROP_SIZE);
@@ -457,6 +497,7 @@ static void reset_colorop(kms_colorop_t *colorop)
 
 	switch (colorop->type) {
 	case KMS_COLOROP_CTM_3X4:
+	case KMS_COLOROP_CTM_3X3:
 	case KMS_COLOROP_CUSTOM_LUT1D:
 	case KMS_COLOROP_LUT3D:
 		igt_colorop_replace_prop_blob(colorop->colorop, IGT_COLOROP_DATA, NULL, 0);
