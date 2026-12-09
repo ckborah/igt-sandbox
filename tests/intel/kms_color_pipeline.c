@@ -51,6 +51,12 @@
  */
 
 /**
+ * SUBTEST: cursor-legacy-isolation
+ * Description: Legacy cursor move and image swap with an atomically set cursor
+ *		color pipeline must keep the colors applied.
+ */
+
+/**
  * SUBTEST: cursor-multiplier-user
  * Description: Test cursor plane Multiplier colorop with the values given
  *		by --multiplier or --multiplier-sweep. Skips without them.
@@ -710,7 +716,8 @@ static double cursor_channel_byte(float v, bool round_nearest)
  * final 8 bit value is not known, so the caller can ask for either.
  */
 static void paint_cursor_stripes(data_t *data, struct igt_fb *fb,
-				 kms_colorop_t *colorops[], bool round_nearest)
+				 kms_colorop_t *colorops[], bool round_nearest,
+				 int rotate)
 {
 	cairo_t *cr = igt_get_cairo_ctx(data->drm_fd, fb);
 	int h = fb->height / CURSOR_NUM_STRIPES;
@@ -721,9 +728,9 @@ static void paint_cursor_stripes(data_t *data, struct igt_fb *fb,
 
 	for (int i = 0; i < CURSOR_NUM_STRIPES; i++) {
 		igt_pixel_t pixel = {
-			.r = cursor_stripes[i][0] / 255.0f,
-			.g = cursor_stripes[i][1] / 255.0f,
-			.b = cursor_stripes[i][2] / 255.0f,
+			.r = cursor_stripes[(i + rotate) % CURSOR_NUM_STRIPES][0] / 255.0f,
+			.g = cursor_stripes[(i + rotate) % CURSOR_NUM_STRIPES][1] / 255.0f,
+			.b = cursor_stripes[(i + rotate) % CURSOR_NUM_STRIPES][2] / 255.0f,
 		};
 
 		for (int j = 0; colorops && colorops[j]; j++) {
@@ -739,15 +746,30 @@ static void paint_cursor_stripes(data_t *data, struct igt_fb *fb,
 	igt_put_cairo_ctx(cr);
 }
 
+static void collect_crc_after_vblanks(data_t *data, igt_plane_t *primary,
+				      igt_crc_t *crc /* out */)
+{
+	/* legacy cursor updates may land a frame later than atomic ones */
+	igt_wait_for_vblank(primary->crtc);
+	igt_wait_for_vblank(primary->crtc);
+	igt_pipe_crc_collect_crc(data->pipe_crc, crc);
+}
+
+static void collect_cursor_crc_at(data_t *data, igt_plane_t *primary,
+				  igt_plane_t *cursor, struct igt_fb *cursor_fb,
+				  int x, int y, igt_crc_t *crc /* out */)
+{
+	igt_plane_set_fb(cursor, cursor_fb);
+	igt_plane_set_position(cursor, x, y);
+	igt_display_commit_atomic(&data->display, 0, NULL);
+	collect_crc_after_vblanks(data, primary, crc);
+}
+
 static void collect_cursor_crc(data_t *data, igt_plane_t *primary,
 			       igt_plane_t *cursor, struct igt_fb *cursor_fb,
 			       igt_crc_t *crc /* out */)
 {
-	igt_plane_set_fb(cursor, cursor_fb);
-	igt_plane_set_position(cursor, 100, 100);
-	igt_display_commit_atomic(&data->display, 0, NULL);
-	igt_wait_for_vblank(primary->crtc);
-	igt_pipe_crc_collect_crc(data->pipe_crc, crc);
+	collect_cursor_crc_at(data, primary, cursor, cursor_fb, 100, 100, crc);
 }
 
 static void collect_cursor_ref_crc(data_t *data, igt_plane_t *cursor,
@@ -759,7 +781,7 @@ static void collect_cursor_ref_crc(data_t *data, igt_plane_t *cursor,
 	igt_assert(igt_create_fb(data->drm_fd, size, size,
 				 DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR,
 				 &ref_fb));
-	paint_cursor_stripes(data, &ref_fb, colorops, round_nearest);
+	paint_cursor_stripes(data, &ref_fb, colorops, round_nearest, 0);
 	collect_cursor_crc(data, data->primary, cursor, &ref_fb, crc);
 	igt_plane_set_fb(cursor, NULL);
 	igt_remove_fb(data->drm_fd, &ref_fb);
@@ -789,7 +811,7 @@ static bool run_cursor_colorops(data_t *data, igt_plane_t *cursor,
 	igt_assert(igt_create_fb(data->drm_fd, size, size,
 				 DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR,
 				 &cursor_fb));
-	paint_cursor_stripes(data, &cursor_fb, NULL, true);
+	paint_cursor_stripes(data, &cursor_fb, NULL, true, 0);
 
 	igt_plane_set_fb(data->primary, &primary_fb);
 
@@ -846,6 +868,117 @@ static void test_cursor_colorops(data_t *data, igt_crtc_t *crtc,
 		igt_dynamic_f("pipe-%s-%d", igt_crtc_name(crtc), cursor_sizes[i])
 			igt_assert(run_cursor_colorops(data, cursor, colorops,
 						       cursor_sizes[i]));
+	}
+}
+
+static kms_colorop_t cursor_mult_half = {
+	.type = KMS_COLOROP_MULTIPLIER,
+	.multiplier = 0.5,
+	.name = "multiplier_half",
+	.transform = &cursor_transform_multiplier,
+};
+
+static kms_colorop_t cursor_mult_quarter = {
+	.type = KMS_COLOROP_MULTIPLIER,
+	.multiplier = 0.25,
+	.name = "multiplier_quarter",
+	.transform = &cursor_transform_multiplier,
+};
+
+#define LEGACY_POS1_X	100
+#define LEGACY_POS1_Y	100
+#define LEGACY_POS2_X	300
+#define LEGACY_POS2_Y	200
+
+/*
+ * With a color pipeline set through an atomic commit, legacy cursor ioctls
+ * (move and image swap of the same size) must keep the colors applied.
+ */
+static void _test_cursor_legacy_isolation(data_t *data, igt_crtc_t *crtc,
+					  igt_plane_t *cursor, int size)
+{
+	kms_colorop_t *colorops[] = { &kms_colorop_ctm_3x3_swap_rb,
+				      &cursor_mult_half, NULL };
+	igt_display_t *display = &data->display;
+	igt_colorop_t *color_pipeline;
+	struct igt_fb primary_fb, fb1, fb2, ref1, ref2;
+	igt_crc_t crc_ref_pos1, crc_ref_pos2, crc_ref_fb2;
+	igt_crc_t crc_atomic, crc_move, crc_image;
+
+	color_pipeline = get_color_pipeline(display, cursor, colorops);
+	igt_skip_on(!color_pipeline);
+
+	igt_assert(igt_create_color_fb(data->drm_fd, data->mode->hdisplay,
+				       data->mode->vdisplay,
+				       DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR,
+				       0.1, 0.1, 0.1, &primary_fb));
+	igt_assert(igt_create_fb(data->drm_fd, size, size, DRM_FORMAT_ARGB8888,
+				 DRM_FORMAT_MOD_LINEAR, &fb1));
+	igt_assert(igt_create_fb(data->drm_fd, size, size, DRM_FORMAT_ARGB8888,
+				 DRM_FORMAT_MOD_LINEAR, &fb2));
+	igt_assert(igt_create_fb(data->drm_fd, size, size, DRM_FORMAT_ARGB8888,
+				 DRM_FORMAT_MOD_LINEAR, &ref1));
+	igt_assert(igt_create_fb(data->drm_fd, size, size, DRM_FORMAT_ARGB8888,
+				 DRM_FORMAT_MOD_LINEAR, &ref2));
+	paint_cursor_stripes(data, &fb1, NULL, true, 0);
+	paint_cursor_stripes(data, &fb2, NULL, true, 1);
+	paint_cursor_stripes(data, &ref1, colorops, true, 0);
+	paint_cursor_stripes(data, &ref2, colorops, true, 1);
+
+	igt_plane_set_fb(data->primary, &primary_fb);
+
+	/* References: software transformed cursors, no color pipeline */
+	collect_cursor_crc_at(data, data->primary, cursor, &ref1,
+			      LEGACY_POS1_X, LEGACY_POS1_Y, &crc_ref_pos1);
+	collect_cursor_crc_at(data, data->primary, cursor, &ref1,
+			      LEGACY_POS2_X, LEGACY_POS2_Y, &crc_ref_pos2);
+	collect_cursor_crc_at(data, data->primary, cursor, &ref2,
+			      LEGACY_POS2_X, LEGACY_POS2_Y, &crc_ref_fb2);
+
+	/* Color pipeline set by atomic, untransformed cursor */
+	set_color_pipeline(display, cursor, colorops, color_pipeline);
+	collect_cursor_crc_at(data, data->primary, cursor, &fb1,
+			      LEGACY_POS1_X, LEGACY_POS1_Y, &crc_atomic);
+
+	/* Legacy move */
+	igt_assert_eq(drmModeMoveCursor(data->drm_fd, crtc->crtc_id,
+					LEGACY_POS2_X, LEGACY_POS2_Y), 0);
+	collect_crc_after_vblanks(data, data->primary, &crc_move);
+
+	/* Legacy image swap, same size */
+	igt_assert_eq(drmModeSetCursor2(data->drm_fd, crtc->crtc_id,
+					fb2.gem_handle, size, size, 0, 0), 0);
+	collect_crc_after_vblanks(data, data->primary, &crc_image);
+
+	/* Cleanup before asserting. The legacy ioctls bypassed igt's state. */
+	igt_plane_set_color_pipeline(cursor, NULL);
+	reset_colorops(colorops);
+	igt_plane_set_fb(cursor, NULL);
+	igt_plane_set_fb(data->primary, NULL);
+	igt_display_commit_atomic(display, 0, NULL);
+	igt_remove_fb(data->drm_fd, &fb1);
+	igt_remove_fb(data->drm_fd, &fb2);
+	igt_remove_fb(data->drm_fd, &ref1);
+	igt_remove_fb(data->drm_fd, &ref2);
+	igt_remove_fb(data->drm_fd, &primary_fb);
+
+	igt_assert_crc_equal(&crc_ref_pos1, &crc_atomic);
+	igt_assert_crc_equal(&crc_ref_pos2, &crc_move);
+	igt_assert_crc_equal(&crc_ref_fb2, &crc_image);
+}
+
+static void test_cursor_legacy_isolation(data_t *data, igt_crtc_t *crtc)
+{
+	uint64_t max_size = 0;
+	igt_plane_t *cursor = get_cursor_with_pipeline(data, crtc, &max_size);
+
+	for (int i = 0; i < ARRAY_SIZE(cursor_sizes); i++) {
+		if (cursor_sizes[i] > max_size)
+			break;
+
+		igt_dynamic_f("pipe-%s-%d", igt_crtc_name(crtc), cursor_sizes[i])
+			_test_cursor_legacy_isolation(data, crtc, cursor,
+						      cursor_sizes[i]);
 	}
 }
 
@@ -1005,20 +1138,6 @@ static void test_cursor_multiplier_user(data_t *data, igt_crtc_t *crtc,
 	}
 }
 
-static kms_colorop_t cursor_mult_half = {
-	.type = KMS_COLOROP_MULTIPLIER,
-	.multiplier = 0.5,
-	.name = "multiplier_half",
-	.transform = &cursor_transform_multiplier,
-};
-
-static kms_colorop_t cursor_mult_quarter = {
-	.type = KMS_COLOROP_MULTIPLIER,
-	.multiplier = 0.25,
-	.name = "multiplier_quarter",
-	.transform = &cursor_transform_multiplier,
-};
-
 static void run_tests_for_cursor(data_t *data)
 {
 	igt_crtc_t *crtc;
@@ -1058,6 +1177,20 @@ static void run_tests_for_cursor(data_t *data)
 						     (kms_colorop_t **)cursor_tests[i].colorops);
 				test_cleanup(data);
 			}
+		}
+	}
+
+	igt_describe("Legacy cursor ioctls must keep the cursor color pipeline applied");
+	igt_subtest_with_dynamic("cursor-legacy-isolation") {
+		for_each_crtc_with_single_output(&data->display, crtc, output) {
+			data->output = output;
+
+			if (!crtc_output_combo_valid(data, crtc))
+				continue;
+
+			test_setup(data, crtc);
+			test_cursor_legacy_isolation(data, crtc);
+			test_cleanup(data);
 		}
 	}
 
