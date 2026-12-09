@@ -673,6 +673,22 @@ static float clamp_unit(float v)
 /* The colorop transforms take no context, so the multiplier is passed here. */
 static double cursor_multiplier;
 
+/*
+ * Step the driver quantizes the multiplier to (it truncates), 0 for exact.
+ * Not known to the test, so it is a command line option.
+ */
+static double cursor_mult_quantum;
+
+static double quantize_multiplier(double m)
+{
+	uint64_t fixed = (uint64_t)(m * 4294967296.0);	/* S31.32, as programmed */
+
+	if (cursor_mult_quantum <= 0.0)
+		return m;
+
+	return floor(fixed / (cursor_mult_quantum * 4294967296.0)) * cursor_mult_quantum;
+}
+
 static void cursor_transform_multiplier(igt_pixel_t *pixel)
 {
 	pixel->r *= cursor_multiplier;
@@ -701,7 +717,7 @@ static void paint_cursor_stripes(data_t *data, struct igt_fb *fb,
 
 	for (int i = 0; colorops && colorops[i]; i++)
 		if (colorops[i]->type == KMS_COLOROP_MULTIPLIER)
-			cursor_multiplier = colorops[i]->multiplier;
+			cursor_multiplier = quantize_multiplier(colorops[i]->multiplier);
 
 	for (int i = 0; i < CURSOR_NUM_STRIPES; i++) {
 		igt_pixel_t pixel = {
@@ -860,6 +876,11 @@ static int cursor_opt_handler(int opt, int opt_index, void *opt_data)
 		}
 		free(str);
 		break;
+	case 'q':
+		cursor_mult_quantum = strtod(optarg, NULL);
+		if (cursor_mult_quantum <= 0.0 || cursor_mult_quantum >= 1.0)
+			return IGT_OPT_HANDLER_ERROR;
+		break;
 	case 's':
 		user_mult.sweep_steps = strtol(optarg, NULL, 0);
 		if (user_mult.sweep_steps <= 0)
@@ -875,11 +896,15 @@ static int cursor_opt_handler(int opt, int opt_index, void *opt_data)
 static const char *cursor_help_str =
 	"  --multiplier <v>[,<v>...]\tMultiplier values for cursor-multiplier-user, must lie in the\n"
 	"\t\t\t\tcolorop's MULTIPLIER property range\n"
+	"  --multiplier-quantum <q>\tThe driver truncates the multiplier to a multiple of q, the\n"
+	"\t\t\t\tsoftware reference does the same. Default: exact, which only\n"
+	"\t\t\t\tmatches values the hardware represents exactly\n"
 	"  --multiplier-sweep <n>\tTest n evenly spaced values spanning the MULTIPLIER property range\n"
 	"\t\t\t\t(both ends included) on one pipe at the smallest size\n";
 
 static struct option cursor_long_opts[] = {
 	{ "multiplier", required_argument, NULL, 'm' },
+	{ "multiplier-quantum", required_argument, NULL, 'q' },
 	{ "multiplier-sweep", required_argument, NULL, 's' },
 	{ 0, 0, 0, 0 }
 };
