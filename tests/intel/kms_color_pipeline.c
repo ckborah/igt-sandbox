@@ -84,40 +84,83 @@ static bool ctm_colorop_only(kms_colorop_t *colorops[])
 	return true;
 }
 
+/*
+ * A cursor plane is smaller than the mode, so it needs a primary plane
+ * underneath. A cursor_size of 0 means the plane covers the whole mode.
+ */
+static void set_fb_size(drmModeModeInfo *mode, int cursor_size,
+			drmModeModeInfo *fb_mode /* out */)
+{
+	*fb_mode = *mode;
+
+	if (cursor_size) {
+		fb_mode->hdisplay = cursor_size;
+		fb_mode->vdisplay = cursor_size;
+	}
+}
+
+static void show_cursor_background(data_t *data, igt_plane_t *cursor,
+				   struct igt_fb *bg_fb /* out */)
+{
+	igt_assert(igt_create_color_fb(data->drm_fd, data->mode->hdisplay,
+				       data->mode->vdisplay,
+				       DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR,
+				       0.1, 0.1, 0.1, bg_fb));
+	igt_plane_set_fb(data->primary, bg_fb);
+	igt_plane_set_position(cursor, 100, 100);
+}
+
+static void hide_cursor_background(data_t *data, struct igt_fb *bg_fb)
+{
+	igt_plane_set_fb(data->primary, NULL);
+	igt_display_commit_atomic(&data->display, 0, NULL);
+	igt_remove_fb(data->drm_fd, bg_fb);
+}
+
 static void
 capture_ref_crc(data_t *data, igt_output_t *output,
-		const color_t *fb_color, igt_crc_t *crc /* out */)
+		const color_t *fb_color, int cursor_size,
+		igt_crc_t *crc /* out */)
 {
-	struct igt_fb fb;
-	drmModeModeInfo *mode;
-	igt_plane_t *primary;
+	struct igt_fb fb, bg_fb;
+	drmModeModeInfo *mode, fb_mode;
+	igt_plane_t *primary, *plane;
 	char *crc_str;
 	int ret;
 
 	/*
 	 * Since CRC is collected at Pipe level,
 	 * collecting crc for primary plane
-	 * is enough for reference.
+	 * is enough for reference. A cursor reference needs the cursor itself.
 	 */
 	primary = igt_output_get_plane(output, DRM_PLANE_TYPE_PRIMARY);
+	plane = cursor_size ? igt_output_get_plane(output, DRM_PLANE_TYPE_CURSOR) :
+			      primary;
 
 	mode = igt_output_get_mode(output);
+	set_fb_size(mode, cursor_size, &fb_mode);
 	igt_assert_fd(igt_create_fb(data->drm_fd,
-				    mode->hdisplay, mode->vdisplay,
+				    fb_mode.hdisplay, fb_mode.vdisplay,
 				    DRM_FORMAT_XRGB8888,
 				    DRM_FORMAT_MOD_LINEAR,
 				    &fb));
 
-	paint_rectangles(data, mode, fb_color, &fb);
-	igt_plane_set_fb(primary, &fb);
+	if (cursor_size)
+		show_cursor_background(data, plane, &bg_fb);
+
+	paint_rectangles(data, &fb_mode, fb_color, &fb);
+	igt_plane_set_fb(plane, &fb);
 	ret = igt_display_try_commit_atomic(&data->display, 0, NULL);
 	igt_assert(!ret);
 
 	igt_wait_for_vblank(primary->crtc);
 	igt_pipe_crc_collect_crc(data->pipe_crc, crc);
 
-	igt_plane_set_fb(primary, NULL);
-	igt_display_commit_atomic(&data->display, 0, NULL);
+	igt_plane_set_fb(plane, NULL);
+	if (cursor_size)
+		hide_cursor_background(data, &bg_fb);
+	else
+		igt_display_commit_atomic(&data->display, 0, NULL);
 
 	igt_remove_fb(data->drm_fd, &fb);
 
@@ -131,17 +174,20 @@ static void _test_plane_colorops(data_t *data,
 				 const color_t *fb_colors,
 				 igt_crc_t *crc_ref,
 				 kms_colorop_t *colorops[],
-				 uint32_t input_format)
+				 uint32_t input_format,
+				 int cursor_size)
 {
 	igt_display_t *display = &data->display;
-	drmModeModeInfo *mode = data->mode;
+	drmModeModeInfo mode;
 	igt_colorop_t *color_pipeline;
 	igt_crc_t crc_pipe;
-	struct igt_fb fb;
+	struct igt_fb fb, bg_fb;
 	bool is_yuv = igt_format_is_yuv(input_format);
 
 	color_pipeline = get_color_pipeline(display, plane, colorops);
 	igt_skip_on(!color_pipeline);
+
+	set_fb_size(data->mode, cursor_size, &mode);
 
 	if (is_yuv) {
 		enum igt_color_encoding encoding;
@@ -153,27 +199,30 @@ static void _test_plane_colorops(data_t *data,
 		range = colorops[0]->fixed_matrix_info.range;
 
 		igt_assert(igt_create_fb_with_bo_size(data->drm_fd,
-						      mode->hdisplay,
-						      mode->vdisplay,
+						      mode.hdisplay,
+						      mode.vdisplay,
 						      input_format,
 						      DRM_FORMAT_MOD_LINEAR,
 						      encoding, range,
 						      &fb, 0, 0));
 	} else {
 		igt_assert(igt_create_fb(data->drm_fd,
-					 mode->hdisplay,
-					 mode->vdisplay,
+					 mode.hdisplay,
+					 mode.vdisplay,
 					 input_format,
 					 DRM_FORMAT_MOD_LINEAR,
 					 &fb));
 	}
 
+	if (cursor_size)
+		show_cursor_background(data, plane, &bg_fb);
+
 	set_color_pipeline(display, plane, colorops, color_pipeline);
 
 	if (ctm_colorop_only(colorops) || is_yuv)
-		paint_rectangles(data, mode, fb_colors, &fb);
+		paint_rectangles(data, &mode, fb_colors, &fb);
 	else
-		paint_gradient_rectangles(data, mode, fb_colors, &fb);
+		paint_gradient_rectangles(data, &mode, fb_colors, &fb);
 
 	igt_plane_set_fb(plane, &fb);
 	igt_display_commit_atomic(&data->display, 0, NULL);
@@ -184,7 +233,10 @@ static void _test_plane_colorops(data_t *data,
 	igt_plane_set_color_pipeline(plane, NULL);
 	reset_colorops(colorops);
 	igt_plane_set_fb(plane, NULL);
-	igt_display_commit_atomic(&data->display, 0, NULL);
+	if (cursor_size)
+		hide_cursor_background(data, &bg_fb);
+	else
+		igt_display_commit_atomic(&data->display, 0, NULL);
 	igt_remove_fb(data->drm_fd, &fb);
 
 	/*
@@ -197,8 +249,44 @@ static void _test_plane_colorops(data_t *data,
 		igt_assert_crc_equal(crc_ref, &crc_pipe);
 }
 
+/*
+ * Cursor planes are smaller than the mode and need their own reference CRC
+ * for each size. Skip cursors that don't expose the pipeline asked for.
+ */
+static void test_colorops_on_cursor(data_t *data, igt_crtc_t *crtc,
+				    igt_plane_t *plane, unsigned int plane_id,
+				    const color_t *fb_colors,
+				    const color_t *exp_colors,
+				    kms_colorop_t *colorops[])
+{
+	static const int sizes[] = { 64, 128, 256 };
+	uint64_t max_size = 0;
+
+	if (!exp_colors || !get_color_pipeline(&data->display, plane, colorops))
+		return;
+
+	igt_assert_eq(drmGetCap(data->drm_fd, DRM_CAP_CURSOR_WIDTH, &max_size), 0);
+
+	for (int i = 0; i < ARRAY_SIZE(sizes); i++) {
+		igt_crc_t ref_crc;
+
+		if (sizes[i] > max_size)
+			break;
+
+		igt_dynamic_f("pipe-%s-plane-%u-%d", igt_crtc_name(crtc),
+			      plane_id, sizes[i]) {
+			capture_ref_crc(data, data->output, exp_colors, sizes[i],
+					&ref_crc);
+			_test_plane_colorops(data, plane, fb_colors, &ref_crc,
+					     colorops, DRM_FORMAT_ARGB8888,
+					     sizes[i]);
+		}
+	}
+}
+
 static void test_colorops_on_planes(data_t *data, igt_crtc_t *crtc,
-				    const color_t *fb_colors, igt_crc_t *ref_crc,
+				    const color_t *fb_colors,
+				    const color_t *exp_colors, igt_crc_t *ref_crc,
 				    kms_colorop_t *colorops[], uint32_t input_format)
 {
 	int n_planes = crtc->n_planes;
@@ -229,9 +317,15 @@ static void test_colorops_on_planes(data_t *data, igt_crtc_t *crtc,
 		    plane_id != first_plane && plane_id != last_plane)
 			continue;
 
+		if (plane->type == DRM_PLANE_TYPE_CURSOR) {
+			test_colorops_on_cursor(data, crtc, plane, plane_id,
+						fb_colors, exp_colors, colorops);
+			continue;
+		}
+
 		igt_dynamic_f("pipe-%s-plane-%u", igt_crtc_name(crtc), plane_id)
 			_test_plane_colorops(data, plane, fb_colors,
-					     ref_crc, colorops, input_format);
+					     ref_crc, colorops, input_format, 0);
 	}
 }
 
@@ -242,9 +336,9 @@ static void test_plane_colorops(data_t *data, igt_crtc_t *crtc,
 {
 	igt_crc_t ref_crc;
 
-	capture_ref_crc(data, data->output, exp_colors, &ref_crc);
-	test_colorops_on_planes(data, crtc, fb_colors, &ref_crc, colorops,
-				DRM_FORMAT_XRGB8888);
+	capture_ref_crc(data, data->output, exp_colors, 0, &ref_crc);
+	test_colorops_on_planes(data, crtc, fb_colors, exp_colors, &ref_crc,
+				colorops, DRM_FORMAT_XRGB8888);
 }
 
 static void
@@ -456,7 +550,7 @@ static void test_plane_fixed_matrix_colorops(data_t *data, igt_crtc_t *crtc,
 	capture_sw_converted_ref_crc(data, output, &yuv_fb, &ref_crc);
 	igt_remove_fb(data->drm_fd, &yuv_fb);
 
-	test_colorops_on_planes(data, crtc, fb_colors, &ref_crc, colorops,
+	test_colorops_on_planes(data, crtc, fb_colors, NULL, &ref_crc, colorops,
 				DRM_FORMAT_YUYV);
 }
 
