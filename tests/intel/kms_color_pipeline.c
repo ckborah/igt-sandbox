@@ -129,6 +129,17 @@ static void hide_cursor_background(data_t *data, struct igt_fb *bg_fb)
 	igt_remove_fb(data->drm_fd, bg_fb);
 }
 
+/* With --report-only a CRC mismatch is reported but does not fail the test */
+static bool report_only;
+
+static void check_crc_equal(const igt_crc_t *crc_ref, const igt_crc_t *crc_pipe)
+{
+	if (report_only && !igt_check_crc_equal(crc_ref, crc_pipe))
+		igt_warn("CRC MISMATCH (report only, not failing)\n");
+	else
+		igt_assert_crc_equal(crc_ref, crc_pipe);
+}
+
 static void
 capture_ref_crc(data_t *data, igt_output_t *output,
 		const color_t *fb_color, int cursor_size,
@@ -258,7 +269,7 @@ static void _test_plane_colorops(data_t *data,
 	 * the software color model and the hardware fixed-point matrix.
 	 */
 	if (!is_yuv)
-		igt_assert_crc_equal(crc_ref, &crc_pipe);
+		check_crc_equal(crc_ref, &crc_pipe);
 }
 
 /*
@@ -795,7 +806,24 @@ run_tests_for_fixed_matrix(data_t *data)
 	}
 }
 
-int igt_main()
+static int opt_handler(int opt, int opt_index, void *opt_data)
+{
+	if (opt != 'r')
+		return IGT_OPT_HANDLER_ERROR;
+
+	report_only = true;
+	return IGT_OPT_HANDLER_SUCCESS;
+}
+
+static const char *help_str =
+	"  --report-only\tReport CRC mismatches, don't fail the tests\n";
+
+static struct option long_opts[] = {
+	{ "report-only", no_argument, NULL, 'r' },
+	{ 0, 0, 0, 0 }
+};
+
+int igt_main_args("", long_opts, help_str, opt_handler, NULL)
 {
 	int has_plane_color_pipeline = 0;
 	data_t data = {};
