@@ -698,6 +698,7 @@ struct legacy_vblank_test {
 
 static const struct legacy_vblank_test legacy_vblank_tests[] = {
 	{ .name = "move", .flag = DRM_MODE_CURSOR_MOVE },
+	{ .name = "bo", .flag = DRM_MODE_CURSOR_BO },
 };
 
 static void legacy_vblank_args(struct legacy_ctx *ctx, uint32_t flag,
@@ -1094,6 +1095,7 @@ static void test_plane_fixed_matrix_colorops(data_t *data, igt_crtc_t *crtc,
  * arg[1]:
  *
  * @move:	legacy cursor moves
+ * @bo:		legacy cursor image swaps
  */
 
 /**
