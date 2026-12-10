@@ -31,6 +31,17 @@
  * @lut1d-lut1d:		1D LUT --> 1D LUT
  * @lut1d-ctm3x4-lut1d:		1D LUT --> 3X4 CTM --> 1D LUT
  * @lut3d-green-only:		3D LUT
+ * @ctm3x3-identity:		3X3 CTM identity
+ * @ctm3x3-red-to-blue:		3X3 CTM adding red into blue
+ * @ctm3x3-green-to-red:	3X3 CTM adding green into red
+ * @ctm3x3-blue-to-red:		3X3 CTM adding blue into red
+ * @ctm3x3-zero:		3X3 CTM zeroing all channels
+ * @ctm3x3-0-25:		3X3 CTM scaling all channels by 0.25
+ * @ctm3x3-0-50:		3X3 CTM scaling all channels by 0.5
+ * @ctm3x3-0-75:		3X3 CTM scaling all channels by 0.75
+ * @ctm3x3-double:		3X3 CTM doubling all channels (clamps)
+ * @ctm3x3-negative:		3X3 CTM negating all channels
+ * @ctm3x3-signed:		3X3 CTM with negative and positive coefficients mixing channels
  */
 
 IGT_TEST_DESCRIPTION("Test DRM colorops at plane level");
@@ -77,7 +88,8 @@ static bool ctm_colorop_only(kms_colorop_t *colorops[])
 		return false;
 
 	for (i = 0; colorops[i]; i++) {
-		if (colorops[i]->type != KMS_COLOROP_CTM_3X4)
+		if (colorops[i]->type != KMS_COLOROP_CTM_3X4 &&
+		    colorops[i]->type != KMS_COLOROP_CTM_3X3)
 			return false;
 	}
 
@@ -404,6 +416,12 @@ run_tests_for_plane(data_t *data)
 		0.0, 1.0, 0.0, 0.0,
 		0.0, 0.0, 1.0, 0.0,
 	} };
+	/* Multiples of 4 keep the 0.25, 0.5 and 0.75 scalings exact in 8 bits */
+	static const color_t colors_mult4[] = {
+		{ 200 / 255.0, 100 / 255.0,  48 / 255.0 },
+		{  60 / 255.0, 180 / 255.0, 240 / 255.0 },
+		{ 252 / 255.0,   0 / 255.0, 128 / 255.0 },
+	};
 	kms_colorop_t lut1d_linear = {
 		.type = KMS_COLOROP_CUSTOM_LUT1D,
 		.name = "Pre/Post CSC GAMMA (linear LUT)",
@@ -488,6 +506,29 @@ run_tests_for_plane(data_t *data)
 		  .exp_colors = colors_only_green,
 		  .colorops = { &lut3d, NULL },
 		},
+		/* exp_colors left out: computed from the colorops in software */
+		{ .name = "ctm3x3-identity", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_ctm_3x3_identity, NULL } },
+		{ .name = "ctm3x3-red-to-blue", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_ctm_3x3_red_to_blue, NULL } },
+		{ .name = "ctm3x3-green-to-red", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_ctm_3x3_green_to_red, NULL } },
+		{ .name = "ctm3x3-blue-to-red", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_ctm_3x3_blue_to_red, NULL } },
+		{ .name = "ctm3x3-zero", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_ctm_3x3_zero, NULL } },
+		{ .name = "ctm3x3-0-25", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_ctm_3x3_quarter, NULL } },
+		{ .name = "ctm3x3-0-50", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_ctm_3x3_half, NULL } },
+		{ .name = "ctm3x3-0-75", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_ctm_3x3_three_quarter, NULL } },
+		{ .name = "ctm3x3-double", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_ctm_3x3_double, NULL } },
+		{ .name = "ctm3x3-negative", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_ctm_3x3_negative, NULL } },
+		{ .name = "ctm3x3-signed", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_ctm_3x3_signed, NULL } },
 	};
 
 	for (int i = 0; i < ARRAY_SIZE(plane_colorops_tests); i++) {
