@@ -399,6 +399,84 @@ static void test_plane_colorops(data_t *data, igt_crtc_t *crtc,
 				colorops, DRM_FORMAT_XRGB8888);
 }
 
+/*
+ * The multiplier's MULTIPLIER property is a range. Both ends must be accepted
+ * and a value just outside of it must be rejected, checked without committing.
+ */
+static void _test_multiplier_range(data_t *data, igt_plane_t *plane,
+				   int cursor_size)
+{
+	kms_colorop_t *colorops[] = { &kms_colorop_multiply_0_50, NULL };
+	igt_display_t *display = &data->display;
+	igt_colorop_t *color_pipeline, *colorop;
+	struct igt_fb fb, bg_fb;
+	drmModePropertyPtr prop;
+	drmModeModeInfo mode;
+	uint64_t min, max;
+
+	color_pipeline = get_color_pipeline(display, plane, colorops);
+	igt_skip_on(!color_pipeline);
+
+	colorop = kms_colorop_multiply_0_50.colorop;
+	prop = drmModeGetProperty(data->drm_fd, colorop->props[IGT_COLOROP_MULTIPLIER]);
+	igt_assert(prop && (prop->flags & DRM_MODE_PROP_RANGE));
+	min = prop->values[0];
+	max = prop->values[1];
+	drmModeFreeProperty(prop);
+	igt_require_f(min > 0 || max < UINT64_MAX,
+		      "The multiplier range has nothing outside of it\n");
+
+	set_fb_size(data->mode, cursor_size, &mode);
+	igt_assert(igt_create_fb(data->drm_fd, mode.hdisplay, mode.vdisplay,
+				 cursor_size ? DRM_FORMAT_ARGB8888 : DRM_FORMAT_XRGB8888,
+				 DRM_FORMAT_MOD_LINEAR, &fb));
+	if (cursor_size)
+		show_cursor_background(data, plane, &bg_fb);
+	igt_plane_set_fb(plane, &fb);
+	set_color_pipeline(display, plane, colorops, color_pipeline);
+
+	igt_colorop_set_prop_value(colorop, IGT_COLOROP_MULTIPLIER, min);
+	igt_assert_eq(igt_display_try_commit_atomic(display, DRM_MODE_ATOMIC_TEST_ONLY, NULL), 0);
+
+	igt_colorop_set_prop_value(colorop, IGT_COLOROP_MULTIPLIER, max);
+	igt_assert_eq(igt_display_try_commit_atomic(display, DRM_MODE_ATOMIC_TEST_ONLY, NULL), 0);
+
+	if (max < UINT64_MAX) {
+		igt_colorop_set_prop_value(colorop, IGT_COLOROP_MULTIPLIER, max + 1);
+		igt_assert_lt(igt_display_try_commit_atomic(display, DRM_MODE_ATOMIC_TEST_ONLY, NULL), 0);
+	}
+
+	if (min > 0) {
+		igt_colorop_set_prop_value(colorop, IGT_COLOROP_MULTIPLIER, min - 1);
+		igt_assert_lt(igt_display_try_commit_atomic(display, DRM_MODE_ATOMIC_TEST_ONLY, NULL), 0);
+	}
+
+	igt_plane_set_color_pipeline(plane, NULL);
+	reset_colorops(colorops);
+	igt_plane_set_fb(plane, NULL);
+	if (cursor_size)
+		hide_cursor_background(data, &bg_fb);
+	else
+		igt_display_commit_atomic(display, 0, NULL);
+	igt_remove_fb(data->drm_fd, &fb);
+}
+
+static void test_multiplier_range(data_t *data, igt_crtc_t *crtc)
+{
+	for (int plane_id = 0; plane_id < crtc->n_planes; plane_id++) {
+		igt_plane_t *plane = igt_output_get_plane(data->output, plane_id);
+		kms_colorop_t *colorops[] = { &kms_colorop_multiply_0_50, NULL };
+		int cursor_size = plane->type == DRM_PLANE_TYPE_CURSOR ? 64 : 0;
+
+		if (!igt_plane_has_prop(plane, IGT_PLANE_COLOR_PIPELINE) ||
+		    !get_color_pipeline(&data->display, plane, colorops))
+			continue;
+
+		igt_dynamic_f("pipe-%s-plane-%u", igt_crtc_name(crtc), plane_id)
+			_test_multiplier_range(data, plane, cursor_size);
+	}
+}
+
 static void
 run_tests_for_plane(data_t *data)
 {
@@ -583,6 +661,19 @@ run_tests_for_plane(data_t *data)
 			}
 		}
 	}
+	igt_describe("Test that the multiplier colorop accepts its advertised range and rejects values outside of it");
+	igt_subtest_with_dynamic("plane-multiplier-range") {
+		for_each_crtc_with_single_output(&data->display, crtc, output) {
+			data->output = output;
+
+			if (!crtc_output_combo_valid(data, crtc))
+				continue;
+
+			test_setup(data, crtc);
+			test_multiplier_range(data, crtc);
+			test_cleanup(data);
+		}
+	}
 }
 
 /*
@@ -653,6 +744,12 @@ static void test_plane_fixed_matrix_colorops(data_t *data, igt_crtc_t *crtc,
 	test_colorops_on_planes(data, crtc, fb_colors, NULL, &ref_crc, colorops,
 				DRM_FORMAT_YUYV);
 }
+
+/**
+ * SUBTEST: plane-multiplier-range
+ * Description: Test that the multiplier colorop accepts the ends of its
+ *		advertised range and rejects values outside of it.
+ */
 
 /**
  * SUBTEST: plane-fixed-matrix-%s
