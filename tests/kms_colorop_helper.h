@@ -24,6 +24,7 @@ typedef enum kms_colorop_type {
 	KMS_COLOROP_MULTIPLIER,
 	KMS_COLOROP_LUT3D,
 	KMS_COLOROP_FIXED_MATRIX,
+	KMS_COLOROP_CTM_3X3,
 } kms_colorop_type_t;
 
 typedef enum kms_colorop_lut1d_tf {
@@ -78,6 +79,7 @@ typedef struct kms_colorop {
 		igt_1dlut_t *lut1d;
 		const igt_3dlut_t *lut3d;
 		const igt_matrix_3x4_t *matrix_3x4;
+		const igt_matrix_3x3_t *matrix_3x3;
 		double multiplier;
 	};
 
@@ -106,6 +108,17 @@ extern kms_colorop_t kms_colorop_pq_125_eotf_2;
 extern kms_colorop_t kms_colorop_pq_125_inv_eotf;
 extern kms_colorop_t kms_colorop_gamma_22_oetf;
 extern kms_colorop_t kms_colorop_gamma_22_inv_oetf;
+extern kms_colorop_t kms_colorop_ctm_3x3_identity;
+extern kms_colorop_t kms_colorop_ctm_3x3_zero;
+extern kms_colorop_t kms_colorop_ctm_3x3_half;
+extern kms_colorop_t kms_colorop_ctm_3x3_double;
+extern kms_colorop_t kms_colorop_ctm_3x3_red_to_blue;
+extern kms_colorop_t kms_colorop_ctm_3x3_green_to_red;
+extern kms_colorop_t kms_colorop_ctm_3x3_blue_to_red;
+extern kms_colorop_t kms_colorop_ctm_3x3_quarter;
+extern kms_colorop_t kms_colorop_ctm_3x3_three_quarter;
+extern kms_colorop_t kms_colorop_ctm_3x3_negative;
+extern kms_colorop_t kms_colorop_ctm_3x3_signed;
 extern kms_colorop_t kms_colorop_ctm_3x4_50_desat;
 extern kms_colorop_t kms_colorop_ctm_3x4_overdrive;
 extern kms_colorop_t kms_colorop_ctm_3x4_oversaturate;

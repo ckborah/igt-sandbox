@@ -59,6 +59,28 @@ typedef struct igt_matrix_3x4 {
 	float m[12];
 } igt_matrix_3x4_t;
 
+typedef struct igt_matrix_3x3 {
+	/*
+	 * out   matrix        in
+	 * |R|   |0 1 2|   |R|
+	 * |G| = |3 4 5| x |G|
+	 * |B|   |6 7 8|   |B|
+	 */
+	float m[9];
+} igt_matrix_3x3_t;
+
+extern const igt_matrix_3x3_t igt_matrix_3x3_identity;
+extern const igt_matrix_3x3_t igt_matrix_3x3_zero;
+extern const igt_matrix_3x3_t igt_matrix_3x3_half;
+extern const igt_matrix_3x3_t igt_matrix_3x3_double;
+extern const igt_matrix_3x3_t igt_matrix_3x3_red_to_blue;
+extern const igt_matrix_3x3_t igt_matrix_3x3_green_to_red;
+extern const igt_matrix_3x3_t igt_matrix_3x3_blue_to_red;
+extern const igt_matrix_3x3_t igt_matrix_3x3_quarter;
+extern const igt_matrix_3x3_t igt_matrix_3x3_three_quarter;
+extern const igt_matrix_3x3_t igt_matrix_3x3_negative;
+extern const igt_matrix_3x3_t igt_matrix_3x3_signed;
+
 extern const igt_matrix_3x4_t igt_matrix_3x4_50_desat;
 extern const igt_matrix_3x4_t igt_matrix_3x4_overdrive;
 extern const igt_matrix_3x4_t igt_matrix_3x4_oversaturate;
@@ -83,6 +105,10 @@ int igt_color_transform_pixels(igt_fb_t *input_fb, igt_fb_t *output_fb,
 void igt_colorop_set_ctm_3x4(igt_display_t *display,
 			     igt_colorop_t *colorop,
 			     const igt_matrix_3x4_t *matrix);
+
+void igt_colorop_set_ctm_3x3(igt_display_t *display,
+			     igt_colorop_t *colorop,
+			     const igt_matrix_3x3_t *matrix);
 
 void igt_colorop_set_custom_1dlut(igt_display_t *display,
 				  igt_colorop_t *colorop,
@@ -120,6 +146,18 @@ void igt_color_ctm_3x4_overdrive(igt_pixel_t *pixel);
 void igt_color_ctm_3x4_oversaturate(igt_pixel_t *pixel);
 void igt_color_ctm_3x4_bt709_dec(igt_pixel_t *pixel);
 void igt_color_ctm_3x4_bt709_enc(igt_pixel_t *pixel);
+
+void igt_color_ctm_3x3_identity(igt_pixel_t *pixel);
+void igt_color_ctm_3x3_zero(igt_pixel_t *pixel);
+void igt_color_ctm_3x3_half(igt_pixel_t *pixel);
+void igt_color_ctm_3x3_double(igt_pixel_t *pixel);
+void igt_color_ctm_3x3_red_to_blue(igt_pixel_t *pixel);
+void igt_color_ctm_3x3_green_to_red(igt_pixel_t *pixel);
+void igt_color_ctm_3x3_blue_to_red(igt_pixel_t *pixel);
+void igt_color_ctm_3x3_quarter(igt_pixel_t *pixel);
+void igt_color_ctm_3x3_three_quarter(igt_pixel_t *pixel);
+void igt_color_ctm_3x3_negative(igt_pixel_t *pixel);
+void igt_color_ctm_3x3_signed(igt_pixel_t *pixel);
 
 void igt_color_multiply_125(igt_pixel_t *pixel);
 void igt_color_multiply_inv_125(igt_pixel_t *pixel);
