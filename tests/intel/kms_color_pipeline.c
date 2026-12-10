@@ -42,6 +42,12 @@
  * @ctm3x3-double:		3X3 CTM doubling all channels (clamps)
  * @ctm3x3-negative:		3X3 CTM negating all channels
  * @ctm3x3-signed:		3X3 CTM with negative and positive coefficients mixing channels
+ * @multiplier-zero:		Multiplier 0.0
+ * @multiplier-0-25:		Multiplier 0.25
+ * @multiplier-0-50:		Multiplier 0.5
+ * @multiplier-0-75:		Multiplier 0.75
+ * @ctm3x3-multiplier:		3X3 CTM 0.5 --> Multiplier 0.5
+ * @ctm3x3-double-multiplier-0-50:	3X3 CTM 2.0 --> Multiplier 0.5, values above 1.0 are not clamped in between
  */
 
 IGT_TEST_DESCRIPTION("Test DRM colorops at plane level");
@@ -80,7 +86,7 @@ static void test_setup(data_t *data, igt_crtc_t *crtc)
 	igt_display_commit_atomic(&data->display, DRM_MODE_ATOMIC_ALLOW_MODESET, NULL);
 }
 
-static bool ctm_colorop_only(kms_colorop_t *colorops[])
+static bool linear_colorops_only(kms_colorop_t *colorops[])
 {
 	int i;
 
@@ -89,7 +95,8 @@ static bool ctm_colorop_only(kms_colorop_t *colorops[])
 
 	for (i = 0; colorops[i]; i++) {
 		if (colorops[i]->type != KMS_COLOROP_CTM_3X4 &&
-		    colorops[i]->type != KMS_COLOROP_CTM_3X3)
+		    colorops[i]->type != KMS_COLOROP_CTM_3X3 &&
+		    colorops[i]->type != KMS_COLOROP_MULTIPLIER)
 			return false;
 	}
 
@@ -242,7 +249,7 @@ static void _test_plane_colorops(data_t *data,
 
 	set_color_pipeline(display, plane, colorops, color_pipeline);
 
-	if (ctm_colorop_only(colorops) || is_yuv)
+	if (linear_colorops_only(colorops) || is_yuv)
 		paint_rectangles(data, &mode, fb_colors, &fb);
 	else
 		paint_gradient_rectangles(data, &mode, fb_colors, &fb);
@@ -540,6 +547,19 @@ run_tests_for_plane(data_t *data)
 		  .colorops = { &kms_colorop_ctm_3x3_negative, NULL } },
 		{ .name = "ctm3x3-signed", .fb_colors = colors_mult4,
 		  .colorops = { &kms_colorop_ctm_3x3_signed, NULL } },
+		{ .name = "multiplier-zero", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_multiply_zero, NULL } },
+		{ .name = "multiplier-0-25", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_multiply_0_25, NULL } },
+		{ .name = "multiplier-0-50", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_multiply_0_50, NULL } },
+		{ .name = "multiplier-0-75", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_multiply_0_75, NULL } },
+		{ .name = "ctm3x3-multiplier", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_ctm_3x3_half, &kms_colorop_multiply_0_50, NULL } },
+		/* The matrix result is above 1.0 and must not be clamped before the multiplier */
+		{ .name = "ctm3x3-double-multiplier-0-50", .fb_colors = colors_mult4,
+		  .colorops = { &kms_colorop_ctm_3x3_double, &kms_colorop_multiply_0_50, NULL } },
 	};
 
 	for (int i = 0; i < ARRAY_SIZE(plane_colorops_tests); i++) {
