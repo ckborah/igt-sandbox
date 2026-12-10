@@ -43,6 +43,11 @@
  *              color pipeline being deselected and selected again.
  */
 
+/**
+ * SUBTEST: plane-lut3d-persist
+ * Description: Same as plane-color-persist, with the 3D LUT.
+ */
+
 IGT_TEST_DESCRIPTION("Test DRM colorops at plane level");
 
 static void test_cleanup(data_t *data)
@@ -552,6 +557,24 @@ run_tests_for_plane(data_t *data)
 
 			test_plane_color_persist(data, crtc, colors_rgb,
 						 colors_red_to_blue, colorops);
+			test_cleanup(data);
+		}
+	}
+
+	igt_describe("Test that the 3D LUT is still applied after flip-only commits, plane turn-on and pipeline re-selection");
+	igt_subtest_with_dynamic("plane-lut3d-persist") {
+		kms_colorop_t *colorops[MAX_COLOROPS] = { &lut3d, NULL };
+
+		for_each_crtc_with_single_output(&data->display, crtc, output) {
+			data->output = output;
+
+			if (!crtc_output_combo_valid(data, crtc))
+				continue;
+
+			test_setup(data, crtc);
+
+			test_plane_color_persist(data, crtc, colors_red_and_green,
+						 colors_only_green, colorops);
 			test_cleanup(data);
 		}
 	}
