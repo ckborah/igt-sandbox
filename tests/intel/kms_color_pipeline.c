@@ -690,6 +690,90 @@ static void test_cursor_legacy(data_t *data, igt_crtc_t *crtc,
 	}
 }
 
+struct legacy_vblank_test {
+	const char *name;
+	/* The legacy cursor ioctl flag, and what it changes */
+	uint32_t flag;
+};
+
+static const struct legacy_vblank_test legacy_vblank_tests[] = {
+	{ .name = "move", .flag = DRM_MODE_CURSOR_MOVE },
+};
+
+static void legacy_vblank_args(struct legacy_ctx *ctx, uint32_t flag,
+			       struct drm_mode_cursor arg[2] /* out */)
+{
+	for (int i = 0; i < 2; i++) {
+		arg[i] = (struct drm_mode_cursor){
+			.flags = flag,
+			.crtc_id = ctx->crtc->crtc_id,
+		};
+
+		if (flag == DRM_MODE_CURSOR_MOVE) {
+			arg[i].x = i ? LEGACY_POS2_X : CURSOR_POS_X;
+			arg[i].y = i ? LEGACY_POS2_Y : CURSOR_POS_Y;
+		} else {
+			arg[i].handle = i ? ctx->fb2.gem_handle : ctx->fb1.gem_handle;
+			arg[i].width = ctx->size;
+			arg[i].height = ctx->size;
+		}
+	}
+}
+
+/*
+ * Like kms_cursor_legacy, calibrate how many legacy cursor updates fit in a
+ * vblank, here with no pipeline selected. Then the same number of updates
+ * must not take more than one vblank in any of the pipeline states, as it is
+ * allowed to for the slow path.
+ */
+static void _test_cursor_legacy_updates_per_vblank(data_t *data, igt_crtc_t *crtc,
+						   igt_plane_t *cursor,
+						   enum legacy_state state,
+						   const struct legacy_vblank_test *test,
+						   int *target)
+{
+	struct drm_mode_cursor arg[2];
+	struct legacy_ctx ctx;
+	unsigned int start, vblanks;
+
+	legacy_setup(data, crtc, cursor, 64, &ctx);
+	legacy_vblank_args(&ctx, test->flag, arg);
+
+	/* Calibrating is slow, do it once per pipe, while no pipeline is selected */
+	if (!*target)
+		*target = igt_crtc_get_cursor_updates_per_vblank(&data->display,
+								 crtc, &arg[0]);
+	legacy_apply_state(data, &ctx, state);
+
+	start = igt_crtc_get_vblank(crtc, DRM_VBLANK_NEXTONMISS);
+	igt_assert_eq(igt_crtc_get_vblank(crtc, 0), start);
+	for (int n = 0; n < *target; n++)
+		do_ioctl(data->drm_fd, DRM_IOCTL_MODE_CURSOR, &arg[n & 1]);
+	vblanks = igt_crtc_get_vblank(crtc, 0) - start;
+
+	igt_info("%d %s updates took %u vblanks\n", *target, test->name, vblanks);
+
+	legacy_cleanup(data, &ctx);
+	igt_assert_lte(vblanks, 1);
+}
+
+static void test_cursor_legacy_updates_per_vblank(data_t *data, igt_crtc_t *crtc,
+						  const struct legacy_vblank_test *test)
+{
+	igt_plane_t *cursor = igt_crtc_get_plane_type(crtc, DRM_PLANE_TYPE_CURSOR);
+	int target = 0;
+
+	igt_require(cursor);
+	igt_require(igt_plane_has_prop(cursor, IGT_PLANE_COLOR_PIPELINE));
+
+	/* The states run in order, so the first one calibrates for the others */
+	for (int state = 0; state < LEGACY_NUM_STATES; state++)
+		igt_dynamic_f("pipe-%s-%s", igt_crtc_name(crtc),
+			      legacy_state_names[state])
+			_test_cursor_legacy_updates_per_vblank(data, crtc, cursor,
+							       state, test, &target);
+}
+
 static void
 run_tests_for_plane(data_t *data)
 {
@@ -897,6 +981,24 @@ run_tests_for_plane(data_t *data)
 			}
 		}
 	}
+	for (int i = 0; i < ARRAY_SIZE(legacy_vblank_tests); i++) {
+		igt_describe_f("Test that a batch of legacy cursor %s ioctls fits in at most one vblank with a cursor color pipeline",
+			       legacy_vblank_tests[i].name);
+		igt_subtest_with_dynamic_f("cursor-legacy-%s-updates-per-vblank",
+					   legacy_vblank_tests[i].name) {
+			for_each_crtc_with_single_output(&data->display, crtc, output) {
+				data->output = output;
+
+				if (!crtc_output_combo_valid(data, crtc))
+					continue;
+
+				test_setup(data, crtc);
+				test_cursor_legacy_updates_per_vblank(data, crtc,
+								      &legacy_vblank_tests[i]);
+				test_cleanup(data);
+			}
+		}
+	}
 }
 
 /*
@@ -983,6 +1085,15 @@ static void test_plane_fixed_matrix_colorops(data_t *data, igt_crtc_t *crtc,
  * @move:	legacy cursor move
  * @image-swap:	legacy cursor image swap to another image of the same size
  * @hide-show:	legacy cursor hide, then show again
+ */
+
+/**
+ * SUBTEST: cursor-legacy-%s-updates-per-vblank
+ * Description: Test that a batch of legacy cursor ioctls fits in at most one vblank with a cursor color pipeline: %arg[1].
+ *
+ * arg[1]:
+ *
+ * @move:	legacy cursor moves
  */
 
 /**
