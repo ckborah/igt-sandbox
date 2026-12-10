@@ -600,6 +600,9 @@ igt_crtc_t *igt_random_crtc(igt_display_t *display);
 
 uint32_t igt_crtc_get_vbl_flag(igt_crtc_t *crtc);
 unsigned int igt_crtc_get_vblank(igt_crtc_t *crtc, unsigned int flags);
+int igt_crtc_get_cursor_updates_per_vblank(igt_display_t *display,
+					   igt_crtc_t *crtc,
+					   struct drm_mode_cursor *arg);
 
 typedef struct _igt_pipe_crc igt_pipe_crc_t;
 igt_pipe_crc_t *igt_crtc_crc_new(igt_crtc_t *crtc, const char *source);

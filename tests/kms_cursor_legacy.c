@@ -893,37 +893,6 @@ static void basic_flip_cursor(igt_display_t *display,
 	put_ahnd(ahnd);
 }
 
-static int
-get_cursor_updates_per_vblank(igt_display_t *display, igt_crtc_t *crtc,
-			      struct drm_mode_cursor *arg)
-{
-	int target;
-
-	for (target = 65536; target; target /= 2) {
-		unsigned vblank_start = igt_crtc_get_vblank(crtc,
-							    DRM_VBLANK_NEXTONMISS);
-
-		igt_assert_eq(igt_crtc_get_vblank(crtc, 0),
-			      vblank_start);
-
-		for (int n = 0; n < target; n++)
-			do_ioctl(display->drm_fd, DRM_IOCTL_MODE_CURSOR, arg);
-		if (igt_crtc_get_vblank(crtc, 0) == vblank_start)
-			break;
-	}
-
-	/*
-	  * Divide by 4, to handle variations in amount of vblanks
-	  * caused by cpufreq throttling.
-	  */
-	target /= 4;
-	igt_require(target > 1);
-
-	igt_info("Using a target of %d cursor updates per quarter-vblank\n", target);
-
-	return target;
-}
-
 static void flip_vs_cursor(igt_display_t *display, enum flip_test mode, int nloops)
 {
 	struct drm_mode_cursor arg[2];
@@ -958,7 +927,7 @@ static void flip_vs_cursor(igt_display_t *display, enum flip_test mode, int nloo
 	igt_display_commit2(display, display->is_atomic ? COMMIT_ATOMIC : COMMIT_LEGACY);
 
 	if (nloops)
-		target = get_cursor_updates_per_vblank(display, crtc, &arg[0]);
+		target = igt_crtc_get_cursor_updates_per_vblank(display, crtc, &arg[0]);
 	else
 		target = 1;
 
@@ -1404,7 +1373,7 @@ static void cursor_vs_flip(igt_display_t *display, enum flip_test mode, int nloo
 
 	igt_display_commit2(display, display->is_atomic ? COMMIT_ATOMIC : COMMIT_LEGACY);
 
-	target = get_cursor_updates_per_vblank(display, crtc, &arg[0]);
+	target = igt_crtc_get_cursor_updates_per_vblank(display, crtc, &arg[0]);
 
 	fail_count = 0;
 
@@ -1538,8 +1507,8 @@ static void two_screens_cursor_vs_flip(igt_display_t *display, int nloops, bool 
 
 	igt_display_commit2(display, display->is_atomic ? COMMIT_ATOMIC : COMMIT_LEGACY);
 
-	target[0] = get_cursor_updates_per_vblank(display, crtc[0], &arg[0][0]);
-	target[1] = get_cursor_updates_per_vblank(display, crtc[1], &arg[1][0]);
+	target[0] = igt_crtc_get_cursor_updates_per_vblank(display, crtc[0], &arg[0][0]);
+	target[1] = igt_crtc_get_cursor_updates_per_vblank(display, crtc[1], &arg[1][0]);
 
 	for (int i = 0; i < nloops; i++) {
 		unsigned long vrefresh[2];

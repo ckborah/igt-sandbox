@@ -2480,6 +2480,51 @@ unsigned int igt_crtc_get_vblank(igt_crtc_t *crtc, unsigned int flags)
 }
 
 /**
+ * igt_crtc_get_cursor_updates_per_vblank:
+ * @display: display
+ * @crtc: crtc to use
+ * @arg: cursor ioctl arguments to repeat
+ *
+ * Calibrate how many legacy cursor ioctls fit between two vblanks. Starts
+ * with a large batch and halves it until a batch fits in a single vblank. The
+ * result is divided by 4 to cope with variations caused by cpufreq throttling.
+ *
+ * Skips the test if no more than one update fits.
+ *
+ * Returns: the number of cursor updates to use for a batch.
+ */
+int igt_crtc_get_cursor_updates_per_vblank(igt_display_t *display,
+					   igt_crtc_t *crtc,
+					   struct drm_mode_cursor *arg)
+{
+	int target;
+
+	for (target = 65536; target; target /= 2) {
+		unsigned vblank_start = igt_crtc_get_vblank(crtc,
+							    DRM_VBLANK_NEXTONMISS);
+
+		igt_assert_eq(igt_crtc_get_vblank(crtc, 0),
+			      vblank_start);
+
+		for (int n = 0; n < target; n++)
+			do_ioctl(display->drm_fd, DRM_IOCTL_MODE_CURSOR, arg);
+		if (igt_crtc_get_vblank(crtc, 0) == vblank_start)
+			break;
+	}
+
+	/*
+	  * Divide by 4, to handle variations in amount of vblanks
+	  * caused by cpufreq throttling.
+	  */
+	target /= 4;
+	igt_require(target > 1);
+
+	igt_info("Using a target of %d cursor updates per quarter-vblank\n", target);
+
+	return target;
+}
+
+/**
  * kmstest_wait_for_pageflip_timeout:
  * @fd: Opened drm file descriptor
  * @timeout_us: timeout used for waiting
