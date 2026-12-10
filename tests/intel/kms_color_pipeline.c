@@ -118,6 +118,20 @@ static void set_fb_size(drmModeModeInfo *mode, int cursor_size,
 	}
 }
 
+/* Multiples of 4 keep the 0.25, 0.5 and 0.75 scalings exact in 8 bits */
+static const color_t colors_mult4[] = {
+	{ 200 / 255.0, 100 / 255.0,  48 / 255.0 },
+	{  60 / 255.0, 180 / 255.0, 240 / 255.0 },
+	{ 252 / 255.0,   0 / 255.0, 128 / 255.0 },
+};
+
+/* The same colors in another order, for a second cursor image */
+static const color_t colors_mult4_alt[] = {
+	{ 252 / 255.0,   0 / 255.0, 128 / 255.0 },
+	{ 200 / 255.0, 100 / 255.0,  48 / 255.0 },
+	{  60 / 255.0, 180 / 255.0, 240 / 255.0 },
+};
+
 #define CURSOR_POS_X	100
 #define CURSOR_POS_Y	100
 
@@ -480,6 +494,182 @@ static void test_multiplier_range(data_t *data, igt_crtc_t *crtc)
 	}
 }
 
+/*
+ * Legacy cursor ioctls with a cursor color pipeline in different states. The
+ * pipeline is a 0.5 matrix followed by a 0.5 multiplier. The legacy ioctls
+ * must neither change nor lose the colors, and must keep working as before
+ * when no pipeline is set or after it was cleared.
+ */
+enum legacy_state {
+	LEGACY_NONE,		/* no pipeline selected */
+	LEGACY_SET,		/* pipeline selected */
+	LEGACY_DESELECTED,	/* pipeline selected, then cleared */
+	LEGACY_NUM_STATES
+};
+
+static const char * const legacy_state_names[LEGACY_NUM_STATES] = {
+	[LEGACY_NONE] = "none",
+	[LEGACY_SET] = "set",
+	[LEGACY_DESELECTED] = "deselected",
+};
+
+#define LEGACY_POS2_X	300
+#define LEGACY_POS2_Y	200
+
+struct legacy_ctx {
+	igt_crtc_t *crtc;
+	igt_plane_t *cursor;
+	igt_colorop_t *color_pipeline;
+	kms_colorop_t *colorops[3];
+	struct igt_fb bg_fb, fb1, fb2;
+	int size;
+};
+
+static void legacy_setup(data_t *data, igt_crtc_t *crtc, igt_plane_t *cursor,
+			 int size, struct legacy_ctx *ctx)
+{
+	drmModeModeInfo mode;
+
+	ctx->crtc = crtc;
+	ctx->cursor = cursor;
+	ctx->size = size;
+	ctx->colorops[0] = &kms_colorop_ctm_3x3_half;
+	ctx->colorops[1] = &kms_colorop_multiply_0_50;
+	ctx->colorops[2] = NULL;
+
+	ctx->color_pipeline = get_color_pipeline(&data->display, cursor,
+						 ctx->colorops);
+	igt_skip_on(!ctx->color_pipeline);
+
+	set_fb_size(data->mode, size, &mode);
+	igt_assert(igt_create_fb(data->drm_fd, size, size, DRM_FORMAT_ARGB8888,
+				 DRM_FORMAT_MOD_LINEAR, &ctx->fb1));
+	igt_assert(igt_create_fb(data->drm_fd, size, size, DRM_FORMAT_ARGB8888,
+				 DRM_FORMAT_MOD_LINEAR, &ctx->fb2));
+	paint_rectangles(data, &mode, colors_mult4, &ctx->fb1);
+	paint_rectangles(data, &mode, colors_mult4_alt, &ctx->fb2);
+
+	show_cursor_background(data, cursor, CURSOR_POS_X, CURSOR_POS_Y,
+			       &ctx->bg_fb);
+	igt_plane_set_fb(cursor, &ctx->fb1);
+	igt_display_commit_atomic(&data->display, 0, NULL);
+
+	/*
+	 * Legacy cursor updates without a move use the position of the last
+	 * legacy move, so make that the position set above.
+	 */
+	igt_assert_eq(drmModeMoveCursor(data->drm_fd, crtc->crtc_id,
+					CURSOR_POS_X, CURSOR_POS_Y), 0);
+}
+
+static void legacy_apply_state(data_t *data, struct legacy_ctx *ctx,
+			       enum legacy_state state)
+{
+	igt_display_t *display = &data->display;
+
+	if (state == LEGACY_NONE)
+		return;
+
+	set_color_pipeline(display, ctx->cursor, ctx->colorops, ctx->color_pipeline);
+	igt_display_commit_atomic(display, 0, NULL);
+
+	if (state == LEGACY_DESELECTED) {
+		igt_plane_set_color_pipeline(ctx->cursor, NULL);
+		reset_colorops(ctx->colorops);
+		igt_display_commit_atomic(display, 0, NULL);
+	}
+}
+
+/* The legacy ioctls bypass igt's plane state, so clear everything explicitly */
+static void legacy_cleanup(data_t *data, struct legacy_ctx *ctx)
+{
+	igt_plane_set_color_pipeline(ctx->cursor, NULL);
+	reset_colorops(ctx->colorops);
+	igt_plane_set_fb(ctx->cursor, NULL);
+	hide_cursor_background(data, &ctx->bg_fb);
+	igt_remove_fb(data->drm_fd, &ctx->fb1);
+	igt_remove_fb(data->drm_fd, &ctx->fb2);
+}
+
+/* Reference CRC of a cursor with the colors a state is expected to give */
+static void legacy_ref_crc(data_t *data, int size, const color_t *colors,
+			   enum legacy_state state, int x, int y,
+			   igt_crc_t *crc /* out */)
+{
+	kms_colorop_t *pipeline[] = { &kms_colorop_ctm_3x3_half,
+				      &kms_colorop_multiply_0_50, NULL };
+	kms_colorop_t *none[] = { NULL };
+	color_t expected[3];
+
+	transform_colors(colors, state == LEGACY_SET ? pipeline : none, expected);
+	capture_ref_crc(data, data->output, expected, size, x, y, crc);
+}
+
+struct legacy_test {
+	const char *name;
+	/* The legacy ioctl(s) under test */
+	void (*action)(data_t *data, struct legacy_ctx *ctx);
+	/* What the cursor shows afterwards */
+	const color_t *colors;
+	int x, y;
+};
+
+static void legacy_move(data_t *data, struct legacy_ctx *ctx)
+{
+	igt_assert_eq(drmModeMoveCursor(data->drm_fd, ctx->crtc->crtc_id,
+					LEGACY_POS2_X, LEGACY_POS2_Y), 0);
+}
+
+static const struct legacy_test legacy_tests[] = {
+	{ .name = "move", .action = legacy_move, .colors = colors_mult4,
+	  .x = LEGACY_POS2_X, .y = LEGACY_POS2_Y },
+};
+
+static void _test_cursor_legacy(data_t *data, igt_crtc_t *crtc,
+				igt_plane_t *cursor, int size,
+				enum legacy_state state,
+				const struct legacy_test *test)
+{
+	struct legacy_ctx ctx;
+	igt_crc_t crc_ref, crc;
+
+	legacy_ref_crc(data, size, test->colors, state, test->x, test->y,
+		       &crc_ref);
+
+	legacy_setup(data, crtc, cursor, size, &ctx);
+	legacy_apply_state(data, &ctx, state);
+	test->action(data, &ctx);
+
+	igt_wait_for_vblank(crtc);
+	igt_pipe_crc_collect_crc(data->pipe_crc, &crc);
+
+	legacy_cleanup(data, &ctx);
+	check_crc_equal(&crc_ref, &crc);
+}
+
+static void test_cursor_legacy(data_t *data, igt_crtc_t *crtc,
+			       const struct legacy_test *test)
+{
+	static const int sizes[] = { 64, 128, 256 };
+	igt_plane_t *cursor = igt_crtc_get_plane_type(crtc, DRM_PLANE_TYPE_CURSOR);
+	uint64_t max_size = 0;
+
+	igt_require(cursor);
+	igt_require(igt_plane_has_prop(cursor, IGT_PLANE_COLOR_PIPELINE));
+	igt_assert_eq(drmGetCap(data->drm_fd, DRM_CAP_CURSOR_WIDTH, &max_size), 0);
+
+	for (int i = 0; i < ARRAY_SIZE(sizes); i++) {
+		if (sizes[i] > max_size)
+			break;
+
+		for (int state = 0; state < LEGACY_NUM_STATES; state++)
+			igt_dynamic_f("pipe-%s-%d-%s", igt_crtc_name(crtc),
+				      sizes[i], legacy_state_names[state])
+				_test_cursor_legacy(data, crtc, cursor, sizes[i],
+						    state, test);
+	}
+}
+
 static void
 run_tests_for_plane(data_t *data)
 {
@@ -515,12 +705,6 @@ run_tests_for_plane(data_t *data)
 		0.0, 1.0, 0.0, 0.0,
 		0.0, 0.0, 1.0, 0.0,
 	} };
-	/* Multiples of 4 keep the 0.25, 0.5 and 0.75 scalings exact in 8 bits */
-	static const color_t colors_mult4[] = {
-		{ 200 / 255.0, 100 / 255.0,  48 / 255.0 },
-		{  60 / 255.0, 180 / 255.0, 240 / 255.0 },
-		{ 252 / 255.0,   0 / 255.0, 128 / 255.0 },
-	};
 	kms_colorop_t lut1d_linear = {
 		.type = KMS_COLOROP_CUSTOM_LUT1D,
 		.name = "Pre/Post CSC GAMMA (linear LUT)",
@@ -677,6 +861,22 @@ run_tests_for_plane(data_t *data)
 			test_cleanup(data);
 		}
 	}
+	for (int i = 0; i < ARRAY_SIZE(legacy_tests); i++) {
+		igt_describe_f("Test that the legacy cursor ioctl %s keeps the cursor colors with a cursor color pipeline",
+			       legacy_tests[i].name);
+		igt_subtest_with_dynamic_f("cursor-legacy-%s", legacy_tests[i].name) {
+			for_each_crtc_with_single_output(&data->display, crtc, output) {
+				data->output = output;
+
+				if (!crtc_output_combo_valid(data, crtc))
+					continue;
+
+				test_setup(data, crtc);
+				test_cursor_legacy(data, crtc, &legacy_tests[i]);
+				test_cleanup(data);
+			}
+		}
+	}
 }
 
 /*
@@ -752,6 +952,15 @@ static void test_plane_fixed_matrix_colorops(data_t *data, igt_crtc_t *crtc,
  * SUBTEST: plane-multiplier-range
  * Description: Test that the multiplier colorop accepts the ends of its
  *		advertised range and rejects values outside of it.
+ */
+
+/**
+ * SUBTEST: cursor-legacy-%s
+ * Description: Test that the legacy cursor ioctls keep the cursor colors with a cursor color pipeline: %arg[1].
+ *
+ * arg[1]:
+ *
+ * @move:	legacy cursor move
  */
 
 /**
