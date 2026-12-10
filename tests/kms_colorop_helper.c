@@ -262,6 +262,34 @@ kms_colorop_t kms_colorop_ctm_3x4_bt709_dec = {
 	.transform = &igt_color_ctm_3x4_bt709_dec
 };
 
+kms_colorop_t kms_colorop_multiply_zero = {
+	.type =	KMS_COLOROP_MULTIPLIER,
+	.multiplier = 0.0,
+	.name = "multiply_zero",
+	.transform = &igt_color_multiply_zero
+};
+
+kms_colorop_t kms_colorop_multiply_0_25 = {
+	.type =	KMS_COLOROP_MULTIPLIER,
+	.multiplier = 0.25,
+	.name = "multiply_0_25",
+	.transform = &igt_color_multiply_0_25
+};
+
+kms_colorop_t kms_colorop_multiply_0_50 = {
+	.type =	KMS_COLOROP_MULTIPLIER,
+	.multiplier = 0.5,
+	.name = "multiply_0_50",
+	.transform = &igt_color_multiply_0_50
+};
+
+kms_colorop_t kms_colorop_multiply_0_75 = {
+	.type =	KMS_COLOROP_MULTIPLIER,
+	.multiplier = 0.75,
+	.name = "multiply_0_75",
+	.transform = &igt_color_multiply_0_75
+};
+
 kms_colorop_t kms_colorop_multiply_125 = {
 	.type =	KMS_COLOROP_MULTIPLIER,
 	.multiplier = 125.0f,

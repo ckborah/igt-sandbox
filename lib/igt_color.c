@@ -324,6 +324,26 @@ void igt_color_ctm_3x4_bt709_dec(igt_pixel_t *pixel)
 	igt_color_apply_3x4_ctm(pixel, &igt_matrix_3x4_bt709_dec);
 }
 
+void igt_color_multiply_zero(igt_pixel_t *pixel)
+{
+	igt_color_multiply(pixel, 0.0f);
+}
+
+void igt_color_multiply_0_25(igt_pixel_t *pixel)
+{
+	igt_color_multiply(pixel, 0.25f);
+}
+
+void igt_color_multiply_0_50(igt_pixel_t *pixel)
+{
+	igt_color_multiply(pixel, 0.5f);
+}
+
+void igt_color_multiply_0_75(igt_pixel_t *pixel)
+{
+	igt_color_multiply(pixel, 0.75f);
+}
+
 void igt_color_multiply_125(igt_pixel_t *pixel)
 {
 	igt_color_multiply(pixel, 125.0f);

@@ -159,6 +159,10 @@ void igt_color_ctm_3x3_three_quarter(igt_pixel_t *pixel);
 void igt_color_ctm_3x3_negative(igt_pixel_t *pixel);
 void igt_color_ctm_3x3_signed(igt_pixel_t *pixel);
 
+void igt_color_multiply_zero(igt_pixel_t *pixel);
+void igt_color_multiply_0_25(igt_pixel_t *pixel);
+void igt_color_multiply_0_50(igt_pixel_t *pixel);
+void igt_color_multiply_0_75(igt_pixel_t *pixel);
 void igt_color_multiply_125(igt_pixel_t *pixel);
 void igt_color_multiply_inv_125(igt_pixel_t *pixel);
 void igt_color_3dlut_17_12_rgb(igt_pixel_t *pixel);
