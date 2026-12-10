@@ -329,12 +329,40 @@ static void test_colorops_on_planes(data_t *data, igt_crtc_t *crtc,
 	}
 }
 
+/* Expected colors: the colorops applied in software, as 8 bit values. */
+static void transform_colors(const color_t *in, kms_colorop_t *colorops[],
+			     color_t *out /* out, 3 colors */)
+{
+	for (int i = 0; i < 3; i++) {
+		igt_pixel_t pixel = { in[i].r, in[i].g, in[i].b };
+		double c[3];
+
+		for (int j = 0; colorops[j]; j++)
+			colorops[j]->transform(&pixel);
+
+		c[0] = pixel.r;
+		c[1] = pixel.g;
+		c[2] = pixel.b;
+		for (int k = 0; k < 3; k++)
+			c[k] = floor(min(max(c[k], 0.0), 1.0) * 255.0 + 0.5) / 255.0;
+
+		out[i] = (color_t){ c[0], c[1], c[2] };
+	}
+}
+
 static void test_plane_colorops(data_t *data, igt_crtc_t *crtc,
 				const color_t *fb_colors,
 				const color_t *exp_colors,
 				kms_colorop_t *colorops[])
 {
+	color_t transformed[3];
 	igt_crc_t ref_crc;
+
+	/* Without expected colors, apply the colorops in software */
+	if (!exp_colors) {
+		transform_colors(fb_colors, colorops, transformed);
+		exp_colors = transformed;
+	}
 
 	capture_ref_crc(data, data->output, exp_colors, 0, &ref_crc);
 	test_colorops_on_planes(data, crtc, fb_colors, exp_colors, &ref_crc,
