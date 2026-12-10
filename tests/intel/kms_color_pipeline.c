@@ -627,11 +627,22 @@ static void legacy_image_swap(data_t *data, struct legacy_ctx *ctx)
 					0, 0), 0);
 }
 
+static void legacy_hide_show(data_t *data, struct legacy_ctx *ctx)
+{
+	igt_assert_eq(drmModeSetCursor2(data->drm_fd, ctx->crtc->crtc_id, 0, 0, 0,
+					0, 0), 0);
+	igt_assert_eq(drmModeSetCursor2(data->drm_fd, ctx->crtc->crtc_id,
+					ctx->fb1.gem_handle, ctx->size, ctx->size,
+					0, 0), 0);
+}
+
 static const struct legacy_test legacy_tests[] = {
 	{ .name = "move", .action = legacy_move, .colors = colors_mult4,
 	  .x = LEGACY_POS2_X, .y = LEGACY_POS2_Y },
 	{ .name = "image-swap", .action = legacy_image_swap,
 	  .colors = colors_mult4_alt, .x = CURSOR_POS_X, .y = CURSOR_POS_Y },
+	{ .name = "hide-show", .action = legacy_hide_show,
+	  .colors = colors_mult4, .x = CURSOR_POS_X, .y = CURSOR_POS_Y },
 };
 
 static void _test_cursor_legacy(data_t *data, igt_crtc_t *crtc,
@@ -971,6 +982,7 @@ static void test_plane_fixed_matrix_colorops(data_t *data, igt_crtc_t *crtc,
  *
  * @move:	legacy cursor move
  * @image-swap:	legacy cursor image swap to another image of the same size
+ * @hide-show:	legacy cursor hide, then show again
  */
 
 /**
